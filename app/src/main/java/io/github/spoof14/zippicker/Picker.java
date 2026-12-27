@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
@@ -20,10 +21,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -42,6 +43,8 @@ class Picker {
         /** Saves all files in one folder, instead of the folders they have in the ZIP. */
         boolean flat;
         boolean wifiOnly;
+        /** Bytes per second, or 0 for no limit. */
+        long speedLimit;
     }
 
     /** Progress of one download. Written by its worker thread, read by the screen. */
@@ -49,7 +52,10 @@ class Picker {
         final long began = System.nanoTime();
         final List<String> errors = new CopyOnWriteArrayList<>();
         final File root;
-        final boolean flat, wifiOnly;
+        final boolean flat;
+        volatile boolean wifiOnly;
+        volatile long speedLimit;
+        private long nextRead = System.nanoTime();
         int files, skipped;
         long total;
         /** Paused is set from outside, while wifiOnly is on and there is no Wi-Fi. */
@@ -59,10 +65,56 @@ class Picker {
         /** Progress towards total, and the part of it that came over the network this time. */
         final AtomicLong bytes = new AtomicLong(), received = new AtomicLong();
 
-        Job(File root, boolean flat, boolean wifiOnly) {
+        /** How many files and connections run at once. Can change during the download. */
+        private int lanes;
+        private final ThreadPoolExecutor fileThreads, network;
+        private final Pieces pieces;
+
+        Job(File root, boolean flat, boolean wifiOnly, int connections) {
+            lanes = limit(connections);
+            fileThreads = pool(lanes);
+            network = pool(lanes);
+            pieces = new Pieces(lanes + 2);
             this.root = root;
             this.flat = flat;
             this.wifiOnly = wifiOnly;
+        }
+
+        /** Waits as long as needed to keep all connections together under the speed limit. */
+        private void slowDown(int bytes) {
+            long limit = speedLimit, wait;
+            if (limit <= 0) return;
+            synchronized (pieces) {
+                long now = System.nanoTime();
+                nextRead = Math.max(nextRead, now) + bytes * 1_000_000_000L / limit;
+                wait = nextRead - now;
+            }
+            try {
+                TimeUnit.NANOSECONDS.sleep(wait);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        private static int limit(int connections) {
+            return Math.max(1, Math.min(connections, MAX_CONNECTIONS));
+        }
+
+        private static ThreadPoolExecutor pool(int size) {
+            return (ThreadPoolExecutor) Executors.newFixedThreadPool(size);
+        }
+
+        /** More start at once. Fewer applies as the files and pieces under way finish. */
+        synchronized void setConnections(int connections) {
+            int n = limit(connections);
+            pieces.change(n - lanes);
+            for (ThreadPoolExecutor p : Arrays.asList(fileThreads, network)) {
+                // The core size may never be above the maximum, not even in between.
+                p.setMaximumPoolSize(Math.max(n, lanes));
+                p.setCorePoolSize(n);
+                p.setMaximumPoolSize(n);
+            }
+            lanes = n;
         }
 
         /** Where a file will be saved. */
@@ -87,6 +139,18 @@ class Picker {
     static final int MAX_CONNECTIONS = 8;
     /** Large files are fetched in pieces of this size, several at a time. */
     static final int CHUNK = 4 << 20;
+
+    /** Limits how many pieces are in memory: those arriving, and two waiting to be saved. */
+    private static class Pieces extends Semaphore {
+        Pieces(int permits) {
+            super(permits, true);
+        }
+
+        void change(int by) {
+            if (by > 0) release(by);
+            else reducePermits(-by);
+        }
+    }
 
     final File root;
     private Remote remote;
@@ -128,14 +192,14 @@ class Picker {
 
     synchronized void start(List<Integer> ids, Options options, boolean paused) throws IOException {
         requireIdle();
-        int lanes = Math.max(1, Math.min(options.connections, MAX_CONNECTIONS));
         List<ZipIndex.Entry> todo = new ArrayList<>();
         List<Long> temporary = new ArrayList<>();
         Set<String> paths = new HashSet<>();
         long need = 0;
         File folder = options.folder == null ? root : options.folder;
-        Job j = new Job(folder, options.flat, options.wifiOnly);
+        Job j = new Job(folder, options.flat, options.wifiOnly, options.connections);
         j.paused = paused;
+        j.speedLimit = options.speedLimit;
         for (int id : ids) {
             ZipIndex.Entry e = entries.get(id);
             j.files++;
@@ -158,7 +222,7 @@ class Picker {
         }
         // Compressed files need room for both forms while they are unpacked.
         temporary.sort(Collections.reverseOrder());
-        for (long t : temporary.subList(0, Math.min(lanes, temporary.size()))) need += t;
+        for (long t : temporary.subList(0, Math.min(j.lanes, temporary.size()))) need += t;
         long free = folder.getUsableSpace();
         if (need > free) {
             throw new PickerException(String.format(Locale.US, "Not enough space: these files need "
@@ -166,7 +230,7 @@ class Picker {
         }
         job = j;
         Remote r = remote;
-        new Thread(() -> run(j, r, todo, lanes), "download").start();
+        new Thread(() -> run(j, r, todo), "download").start();
     }
 
     void stop() {
@@ -187,19 +251,14 @@ class Picker {
         return e.name.substring(e.name.lastIndexOf('/') + 1);
     }
 
-    /** Downloads up to {@code lanes} files at once, over at most {@code lanes} connections. */
-    private void run(Job j, Remote r, List<ZipIndex.Entry> todo, int lanes) {
-        ExecutorService files = Executors.newFixedThreadPool(lanes);
-        ExecutorService network = Executors.newFixedThreadPool(lanes);
-        // Limits how many pieces are in memory: those arriving, and two waiting to be saved.
-        Semaphore pieces = new Semaphore(lanes + 2, true);
+    private void run(Job j, Remote r, List<ZipIndex.Entry> todo) {
         try {
             for (ZipIndex.Entry e : todo) {
-                files.execute(() -> {
+                j.fileThreads.execute(() -> {
                     if (j.stop) return;
                     j.active.add(e.name);
                     try {
-                        if (new FileDownload(j, r, e, network, pieces).run()) j.done.incrementAndGet();
+                        if (new FileDownload(j, r, e).run()) j.done.incrementAndGet();
                     } catch (LinkException ex) {
                         synchronized (j) {
                             if (!j.stop) j.errors.add(ex.getMessage());
@@ -212,12 +271,12 @@ class Picker {
                     }
                 });
             }
-            files.shutdown();
-            files.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+            j.fileThreads.shutdown();
+            j.fileThreads.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
         } catch (InterruptedException ex) {
             j.stop = true;
         } finally {
-            network.shutdown();
+            j.network.shutdown();
             j.running = false;
         }
     }
@@ -226,20 +285,15 @@ class Picker {
         final Job job;
         final Remote remote;
         final ZipIndex.Entry entry;
-        final ExecutorService network;
-        final Semaphore pieces;
         final File dest, part;
         final Deque<Future<byte[]>> pending = new ArrayDeque<>();
         final AtomicLong counted = new AtomicLong();
         volatile boolean failed;
 
-        FileDownload(Job job, Remote remote, ZipIndex.Entry entry, ExecutorService network,
-                     Semaphore pieces) throws PickerException {
+        FileDownload(Job job, Remote remote, ZipIndex.Entry entry) throws PickerException {
             this.job = job;
             this.remote = remote;
             this.entry = entry;
-            this.network = network;
-            this.pieces = pieces;
             dest = job.target(entry);
             part = job.partFile(entry);
         }
@@ -271,10 +325,11 @@ class Picker {
 
         /** Asks for a piece. The caller must already hold a permit, which take() gives back. */
         private void request(long start, int length) {
-            pending.add(network.submit(() -> remote.fetch(start, length, () -> job.stop || failed,
+            pending.add(job.network.submit(() -> remote.fetch(start, length, () -> job.stop || failed,
                     () -> job.paused, n -> {
                         job.received.addAndGet(n);
                         count(n);
+                        job.slowDown(n);
                     })));
         }
 
@@ -290,7 +345,7 @@ class Picker {
 
         private void release() {
             pending.remove();
-            pieces.release();
+            job.pieces.release();
         }
 
         /** Fills the part file, continuing from what an earlier try saved. */
@@ -305,7 +360,7 @@ class Picker {
                 long left = entry.packed - saved;
                 boolean small = saved == 0 && left <= CHUNK;
                 long guess = small ? 30 + entry.nameLength + 64 + left : 30;
-                pieces.acquire();
+                job.pieces.acquire();
                 request(entry.offset, (int) Math.min(guess, remote.size() - entry.offset));
                 byte[] first = take();
                 if (first == null) return false;
@@ -326,8 +381,8 @@ class Picker {
                     // Request ahead while there's room, but never wait with a piece to save.
                     while (next < entry.packed) {
                         if (pending.isEmpty()) {
-                            pieces.acquire();
-                        } else if (!pieces.tryAcquire(0, TimeUnit.SECONDS)) {
+                            job.pieces.acquire();
+                        } else if (!job.pieces.tryAcquire(0, TimeUnit.SECONDS)) {
                             break;
                         }
                         int n = (int) Math.min(CHUNK, entry.packed - next);

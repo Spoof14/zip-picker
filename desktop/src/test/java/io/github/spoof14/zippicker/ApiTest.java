@@ -9,7 +9,7 @@ import java.io.File;
 
 public class ApiTest {
     private static String folder(boolean anyFolder, String typed) throws Exception {
-        Api api = new Api(new Picker(new File("/sd/Download/ZipPicker")), anyFolder, null);
+        Api api = new Api(new Picker(new File("/sd/Download/ZipPicker")), anyFolder, null, "");
         String path = new JSONObject(api.handle("folder", new JSONObject().put("folder", typed)
                 .toString())).getString("path");
         return path.replace('\\', '/');
@@ -20,6 +20,13 @@ public class ApiTest {
         assertEquals("Download/ZipPicker", folder(false, " "));
         assertEquals("Download/Games/New", folder(false, "Games\\New"));
         assertEquals("Download/etc", folder(false, "/../etc"));
+    }
+
+    @Test
+    public void comparesVersionsAsNumbers() {
+        assertEquals(true, Api.newer("1.0.10", "1.0.9"));
+        assertEquals(false, Api.newer("1.0.9", "1.0.10"));
+        assertEquals(false, Api.newer("1.0.9", "1.0.9"));
     }
 
     @Test

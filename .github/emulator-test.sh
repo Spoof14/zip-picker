@@ -10,7 +10,7 @@ for i in $(seq 40); do
   adb shell rm -rf /sdcard/Download/ZipPicker
   out=$(timeout 90 adb shell am instrument -w \
     io.github.spoof14.zippicker.test/androidx.test.runner.AndroidJUnitRunner || true)
-  if grep -q '^OK (1 test)' <<<"$out"; then
+  if grep -q '^OK (2 tests)' <<<"$out"; then
     echo "Run $i passed"
   else
     failed=$((failed + 1))

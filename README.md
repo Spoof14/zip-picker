@@ -14,7 +14,11 @@ Several files, and several parts of large files, download at once. Downloads con
 
 Unfinished files end in `.part`. Keep them to continue later, or delete them if you don't want the file any more.
 
-Under **Settings** you can choose the folder, the number of connections, whether to keep the ZIP's folders, and (on Android) whether to wait for Wi-Fi. On Android the folder is always inside `Download`.
+Under **Settings** you can choose the folder, the number of connections, whether to keep the ZIP's folders, and (on Android) whether to wait for Wi-Fi. The number of connections and the Wi-Fi setting can also be changed during a download. On Android the folder is always inside `Download`.
+
+If the app is closed during a download, it offers to continue next time. On Android you can also share a link from your browser to Zip Picker.
+
+The app asks GitHub for the newest version when it starts, and tells you if there is one.
 
 ## Limits
 

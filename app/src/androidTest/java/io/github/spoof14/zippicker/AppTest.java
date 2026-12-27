@@ -3,7 +3,10 @@ package io.github.spoof14.zippicker;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertTrue;
 
+import android.content.Intent;
+
 import androidx.test.core.app.ActivityScenario;
+import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
 import org.junit.Test;
@@ -39,6 +42,7 @@ public class AppTest {
         try (TestServer server = new TestServer(TestServer.sampleZip())) {
             app = ActivityScenario.launch(MainActivity.class);
             waitFor("typeof api=='function' && document.readyState=='complete'");
+            js("localStorage.removeItem('unfinished')");
             js("$('url').value='" + server.url("/x.zip") + "';$('go').click()");
             waitFor("!!document.querySelector('[aria-label=\"Select photos\"]')");
             js("document.querySelector('[aria-label=\"Select photos\"]').click();$('dl').click()");
@@ -48,6 +52,19 @@ public class AppTest {
         assertTrue(photos.getPath(), photos.getPath().endsWith("Download/ZipPicker/photos"));
         assertArrayEquals(TestServer.RAW, Files.readAllBytes(new File(photos, "raw.bin").toPath()));
         assertArrayEquals(TestServer.TEXT, Files.readAllBytes(new File(photos, "notes.txt").toPath()));
+        app.close();
+    }
+
+    @Test
+    public void opensASharedLink() throws Exception {
+        try (TestServer server = new TestServer(TestServer.sampleZip())) {
+            Intent share = new Intent(ApplicationProvider.getApplicationContext(), MainActivity.class)
+                    .setAction(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, "My file " + server.url("/x.zip"));
+            app = ActivityScenario.launch(share);
+            waitFor("!!document.querySelector('[aria-label=\"Select photos\"]')"
+                    + " && $('url').value.endsWith('/x.zip')");
+        }
         app.close();
     }
 }

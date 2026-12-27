@@ -3,19 +3,26 @@ package io.github.spoof14.zippicker;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 
 import org.json.JSONObject;
 
 import java.io.File;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Shows the bundled page in assets/index.html and answers its requests. */
 public class MainActivity extends Activity {
@@ -24,6 +31,7 @@ public class MainActivity extends Activity {
             Environment.DIRECTORY_DOWNLOADS), "ZipPicker"));
 
     private final ExecutorService worker = Executors.newCachedThreadPool();
+    private final AtomicReference<String> shared = new AtomicReference<>();
     private Api api;
     WebView web;
 
@@ -32,12 +40,24 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         api = new Api(PICKER, false,
-                getSystemService(ConnectivityManager.class)::isActiveNetworkMetered);
+                getSystemService(ConnectivityManager.class)::isActiveNetworkMetered, version());
         web = new WebView(this);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true); // Remembers the settings.
         web.addJavascriptInterface(new Bridge(), "Native");
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                try { // The page's only link is to the newest release.
+                    startActivity(new Intent(Intent.ACTION_VIEW, request.getUrl()));
+                } catch (ActivityNotFoundException ignored) {
+                    // There is no browser.
+                }
+                return true;
+            }
+        });
         setContentView(web);
+        takeSharedLink(getIntent());
         web.loadUrl("file:///android_asset/index.html");
 
         if (Build.VERSION.SDK_INT >= 33) {
@@ -45,6 +65,30 @@ public class MainActivity extends Activity {
         } else if (Build.VERSION.SDK_INT == 29) {
             requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 0);
         }
+    }
+
+    private String version() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "";
+        }
+    }
+
+    /** Remembers a link shared from another app until the page asks for it. */
+    private void takeSharedLink(Intent intent) {
+        boolean old = (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+        String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+        if (old || !Intent.ACTION_SEND.equals(intent.getAction()) || text == null) return;
+        Matcher m = Pattern.compile("https?://\\S+", Pattern.CASE_INSENSITIVE).matcher(text);
+        if (m.find()) shared.set(m.group());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        takeSharedLink(intent);
+        web.evaluateJavascript("openShared()", null);
     }
 
     @Override
@@ -61,7 +105,12 @@ public class MainActivity extends Activity {
                 boolean ok = true;
                 String result;
                 try {
-                    result = api.handle(action, body);
+                    if (action.equals("shared")) {
+                        String link = shared.getAndSet(null);
+                        result = link == null ? "null" : JSONObject.quote(link);
+                    } else {
+                        result = api.handle(action, body);
+                    }
                     if (action.equals("download")) {
                         startForegroundService(new Intent(MainActivity.this, DownloadService.class));
                     }

@@ -173,6 +173,48 @@ public class PickerTest {
     }
 
     @Test
+    public void changesConnectionsDuringADownload() throws Exception {
+        byte[] data = new byte[32_000_000];
+        Picker p = new Picker(tmp.getRoot());
+        try (TestServer s = new TestServer(bigZip(data))) {
+            s.cut = Integer.MAX_VALUE;
+            s.delay = 20;
+            p.open(s.url("/x.zip"));
+            p.start(List.of(0), connections(1), false);
+            Thread.sleep(500);
+            assertEquals(1, s.open.get());
+            p.job().setConnections(4);
+            waitForConnections(s, 4);
+            p.job().setConnections(1);
+            waitForConnections(s, 1);
+            Thread.sleep(300);
+            assertEquals(1, s.open.get());
+            assertTrue(p.job().running);
+            p.job().setConnections(8);
+            assertEquals(List.of(), finish(p).errors);
+        }
+        assertArrayEquals(data, bytes(p.root, "stored.bin"));
+    }
+
+    private static void waitForConnections(TestServer s, int n) throws InterruptedException {
+        for (int i = 0; i < 300 && s.open.get() != n; i++) Thread.sleep(10);
+        assertEquals(n, s.open.get());
+    }
+
+    @Test
+    public void keepsToTheSpeedLimit() throws Exception {
+        Picker p = new Picker(tmp.getRoot());
+        try (TestServer s = new TestServer(TestServer.sampleZip())) {
+            p.open(s.url("/x.zip"));
+            Picker.Options o = connections(4);
+            o.speedLimit = 350_000;
+            p.start(List.of(0), o, false); // 700 KB
+            assertEquals(List.of(), finish(p).errors);
+        }
+        assertTrue("took " + p.job().seconds(), p.job().seconds() > 1.8);
+    }
+
+    @Test
     public void waitsWhilePaused() throws Exception {
         Picker p = new Picker(tmp.getRoot());
         try (TestServer s = new TestServer(TestServer.sampleZip())) {

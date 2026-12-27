@@ -5,8 +5,11 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Scanner;
 import java.util.function.BooleanSupplier;
 
 /** Answers requests from the page in assets/index.html. Shared by the Android and desktop apps. */
@@ -16,11 +19,14 @@ class Api {
     private final boolean anyFolder;
     /** Tells whether mobile data is in use, or null where that doesn't apply. */
     private final BooleanSupplier metered;
+    /** This app's version, such as 1.0.12, or empty if unknown. */
+    private final String version;
 
-    Api(Picker picker, boolean anyFolder, BooleanSupplier metered) {
+    Api(Picker picker, boolean anyFolder, BooleanSupplier metered, String version) {
         this.picker = picker;
         this.anyFolder = anyFolder;
         this.metered = metered;
+        this.version = version;
     }
 
     /** Does what the page asked for, and returns the answer as JSON. */
@@ -40,6 +46,8 @@ class Api {
                 return describe();
             case "state":
                 return picker.entries() == null ? null : describe();
+            case "update":
+                return update();
             case "folder":
                 return new JSONObject().put("path", describe(folder(body.optString("folder"))))
                         .put("any", anyFolder).put("wifi", metered != null);
@@ -52,7 +60,17 @@ class Api {
                 o.folder = folder(body.optString("folder"));
                 o.flat = body.optBoolean("flat");
                 o.wifiOnly = metered != null && body.optBoolean("wifiOnly");
+                o.speedLimit = body.optLong("speedLimit");
                 picker.start(ids, o, o.wifiOnly && metered.getAsBoolean());
+                return null;
+            case "adjust":
+                Picker.Job j = picker.job();
+                if (j != null && j.running) {
+                    j.setConnections(body.getInt("connections"));
+                    j.speedLimit = body.optLong("speedLimit");
+                    j.wifiOnly = metered != null && body.optBoolean("wifiOnly");
+                    j.paused = j.wifiOnly && metered.getAsBoolean();
+                }
                 return null;
             case "stop":
                 picker.stop();
@@ -62,6 +80,33 @@ class Api {
             default:
                 throw new IllegalArgumentException(action);
         }
+    }
+
+    /** Finds the newest release. Returns its version if it's newer than this one, or else null. */
+    private String update() {
+        if (version.isEmpty()) return null;
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(
+                    "https://api.github.com/repos/Spoof14/zip-picker/releases/latest").openConnection();
+            c.setConnectTimeout(10_000);
+            c.setReadTimeout(10_000);
+            c.setRequestProperty("User-Agent", "ZipPicker/1.0");
+            try (Scanner in = new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A")) {
+                String latest = new JSONObject(in.next()).getString("tag_name").replaceFirst("^v", "");
+                return newer(latest, version) ? JSONObject.quote(latest) : null;
+            }
+        } catch (Exception e) {
+            return null; // Offline, for example. It's checked again next time.
+        }
+    }
+
+    static boolean newer(String a, String b) {
+        String[] x = a.split("\\."), y = b.split("\\.");
+        for (int i = 0; i < Math.min(x.length, y.length); i++) {
+            int order = Integer.compare(Integer.parseInt(x[i]), Integer.parseInt(y[i]));
+            if (order != 0) return order > 0;
+        }
+        return x.length > y.length;
     }
 
     /** Turns what the user typed into a folder. Plain names are inside Downloads. */
