@@ -29,17 +29,21 @@ class Desktop {
             <script>window.Native={call:(id,action,body)=>fetch("/api/"+action,
              {method:"POST",headers:{"X-Token":"%s"},body}).then(async r=>reply(id,r.ok,await r.text()))
              .catch(()=>reply(id,false,JSON.stringify("Zip Picker isn't running. Start it again, then reload this page.")))};
+            // After an update, the new version answers with a new token.
+            window.awaitRestart=async()=>{for(let i=0;i<90;i++){await new Promise(r=>setTimeout(r,1000));
+             try{const t=await(await fetch("/")).text();if(t.includes("X-Token")&&!t.includes("%<s")){location.reload();return new Promise(()=>{})}}catch(e){}}
+             throw Error("Zip Picker didn't restart. Start it again, then reload this page.")};
             </script>
             """;
 
     final HttpServer server;
-    private final Api api;
+    final Api api;
     private final String token = new BigInteger(160, new SecureRandom()).toString(36);
     private final List<String> hosts;
 
-    Desktop(File root, int port) throws IOException {
+    Desktop(File root, int port, Api.Installer installer) throws IOException {
         api = new Api(new Picker(root), true, null,
-                System.getProperty("jpackage.app-version", ""));
+                System.getProperty("jpackage.app-version", ""), installer);
         server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 0);
         hosts = List.of("127.0.0.1:" + port(), "localhost:" + port());
         server.setExecutor(Executors.newCachedThreadPool());
@@ -129,22 +133,41 @@ class Desktop {
         }
     }
 
-    /** Options: --no-browser, and a folder to save to instead of Downloads/ZipPicker. */
-    public static void main(String[] args) throws IOException {
+    private static String option(String[] args, String name) {
+        return Arrays.stream(args).filter(a -> a.startsWith(name + "=")).findFirst()
+                .map(a -> a.substring(name.length() + 1)).orElse(null);
+    }
+
+    /**
+     * Options: --no-browser, and a folder to save to instead of Downloads/ZipPicker. For tests,
+     * --releases=URL says where to look for updates. The others are used by DesktopUpdate.
+     */
+    public static void main(String[] args) throws Exception {
+        if (option(args, "--finish-update") != null) {
+            DesktopUpdate.finish(new File(option(args, "--finish-update")).toPath(),
+                    Long.parseLong(option(args, "--pid")), args);
+            return;
+        }
+        if (option(args, "--cleanup") != null) DesktopUpdate.cleanUp(option(args, "--cleanup"));
+        String releases = option(args, "--releases");
+        boolean canUpdate = System.getProperty("jpackage.app-path") != null
+                && (File.separatorChar == '\\' || releases != null);
+        Api.Installer installer = canUpdate ? new DesktopUpdate(args) : null;
         boolean browser = !Arrays.asList(args).contains("--no-browser");
         File root = Arrays.stream(args).filter(a -> !a.startsWith("--")).findFirst().map(File::new)
                 .orElse(new File(System.getProperty("user.home"), "Downloads/ZipPicker"))
                 .getAbsoluteFile();
         Desktop app;
         try {
-            app = new Desktop(root, PORT);
+            app = new Desktop(root, PORT, installer);
         } catch (BindException e) {
             if (alreadyRunning()) {
                 show(PORT, browser);
                 return;
             }
-            app = new Desktop(root, 0); // Another program uses the port, so take any free one.
+            app = new Desktop(root, 0, installer); // Another program uses the port, so take any free one.
         }
+        if (releases != null) app.api.releases = releases;
         show(app.port(), browser);
         System.out.println("Files are saved to " + root);
         System.out.println("Keep this window open while you use it. Close it to quit.");

@@ -32,7 +32,7 @@ public class MainActivity extends Activity {
 
     private final ExecutorService worker = Executors.newCachedThreadPool();
     private final AtomicReference<String> shared = new AtomicReference<>();
-    private Api api;
+    Api api;
     WebView web;
 
     @Override
@@ -40,7 +40,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         api = new Api(PICKER, false,
-                getSystemService(ConnectivityManager.class)::isActiveNetworkMetered, version());
+                getSystemService(ConnectivityManager.class)::isActiveNetworkMetered, version(),
+                new UpdateInstaller.Starter(this));
         web = new WebView(this);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true); // Remembers the settings.

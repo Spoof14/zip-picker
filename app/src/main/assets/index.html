@@ -11,7 +11,7 @@ button{height:48px;padding:0 20px;font:inherit;font-weight:600;border:0;border-r
 button:disabled{opacity:.45}button.alt{background:none;color:var(--ink);border:1px solid var(--line)}
 :focus-visible{outline:3px solid var(--acc);outline-offset:2px}
 #msg{color:var(--bad);margin:12px 0}#info,.note{color:var(--dim);margin:14px 0 10px;font-size:14px;overflow-wrap:anywhere}
-a{color:var(--acc)}#resume{margin-top:14px;padding:16px;background:var(--card);border:1px solid var(--line);border-radius:12px}#resume p{margin:0 0 12px;overflow-wrap:anywhere}
+a{color:var(--acc)}.box{margin-top:14px;padding:16px;background:var(--card);border:1px solid var(--line);border-radius:12px}.box a{display:inline-block;padding:12px 8px}.box p{margin:0 0 12px;overflow-wrap:anywhere}
 .find{display:flex;gap:8px}.find select{height:48px;flex:none}
 details{margin-top:12px}summary{padding:10px 0;font-weight:600;cursor:pointer}
 fieldset{border:1px solid var(--line);border-radius:12px;background:var(--card);margin:0;padding:16px;display:grid;gap:18px;min-width:0}
@@ -36,8 +36,8 @@ progress{width:100%;height:8px;accent-color:var(--acc);margin-bottom:8px}
 <label class="check"><input id="keep" type="checkbox" checked><span>Keep the ZIP's folders<small>Turn off to save all files in one folder.</small></span></label>
 <label class="check" id="wifirow" hidden><input id="wifi" type="checkbox"><span>Only download on Wi-Fi<small>Waits while you're on mobile data.</small></span></label>
 </fieldset></details>
-<p id="update" class="note" hidden><a href="https://github.com/Spoof14/zip-picker/releases/latest" target="_blank" rel="noreferrer"></a></p>
-<div id="resume" hidden><p id="rtext"></p><button id="ryes" type="button">Continue</button> <button id="rno" type="button" class="alt">Dismiss</button></div>
+<div id="update" class="box" hidden><p id="utext" role="status"></p><button id="ugo" type="button">Update now</button> <a href="https://github.com/Spoof14/zip-picker/releases/latest" target="_blank" rel="noreferrer">See the release</a></div>
+<div id="resume" class="box" hidden><p id="rtext"></p><button id="ryes" type="button">Continue</button> <button id="rno" type="button" class="alt">Dismiss</button></div>
 <p id="msg" role="alert" hidden></p>
 <section id="list" hidden><p id="info"></p><div class="find"><input id="q" type="search" aria-label="Search files" placeholder="Search files"><select id="sort" aria-label="Sort by"><option value="">By name<option value="size">Largest first</select></div><div id="tree"></div><p id="more" class="note" hidden></p></section></main>
 <footer id="foot" hidden><div><progress id="p" max="1" value="0" aria-label="Download progress" hidden></progress><div id="errs"></div>
@@ -114,5 +114,8 @@ async function poll(){clearTimeout(timer);let j;try{j=await api("status")}catch(
  if(j.running){setRun(true);$("sum").textContent=`${j.done} of ${j.files} done · ${fmt(j.bytes)} of ${fmt(j.total)} · ${pace(j)} · ${j.active.length==1?j.active[0].split("/").pop():j.active.length+" files at once"}`;timer=setTimeout(poll,700)}
  else{setRun(false);if(!j.stop&&j.done==j.files)localStorage.removeItem("unfinished");doneText=(j.stop?"Stopped. Download again to continue. ":j.errors.length?"Finished with problems. ":"Finished. ")+`${j.done} of ${j.files} files saved`+(j.skipped?` (${j.skipped} already there)`:"");files.length?draw():($("sum").textContent=doneText,$("dl").disabled=true)}}
 showFolder().then(()=>api("state")).then(d=>{if(d){show(d);return poll()}}).then(()=>{offerResume();return openShared()});
-api("update").then(v=>{if(v){$("update").firstChild.textContent=`Version ${v} is available. Get the update.`;$("update").hidden=false}}).catch(()=>{});
+$("ugo").onclick=async()=>{say();const old=$("utext").textContent;$("ugo").disabled=true;$("utext").textContent="Getting the update…";
+ try{await api("install");if(window.awaitRestart){$("utext").textContent="Installing. Zip Picker restarts by itself in a moment.";await awaitRestart()}else $("utext").textContent="Confirm the update when Android asks."}
+ catch(x){say(x.message);$("utext").textContent=old}$("ugo").disabled=false};
+api("update").then(v=>{if(v){$("utext").textContent=`Version ${v.version} is available.`;$("ugo").hidden=!v.install;$("update").hidden=false}}).catch(()=>{});
 </script></body></html>

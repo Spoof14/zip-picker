@@ -9,7 +9,7 @@ sourceSets {
     main {
         java {
             srcDir "$shared/main/java"
-            exclude '**/MainActivity.java', '**/DownloadService.java'
+            exclude '**/MainActivity.java', '**/DownloadService.java', '**/UpdateInstaller.java'
         }
         resources.srcDir "$shared/main/assets"
     }

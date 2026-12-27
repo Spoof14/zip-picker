@@ -5,8 +5,10 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.math.BigInteger;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Scanner;
@@ -14,6 +16,18 @@ import java.util.function.BooleanSupplier;
 
 /** Answers requests from the page in assets/index.html. Shared by the Android and desktop apps. */
 class Api {
+    /** Replaces this app with a newer version. */
+    interface Installer {
+        /** The name of the file in the release that this can install. */
+        String assetName();
+
+        void install(byte[] data) throws Exception;
+    }
+
+    /** Where to read about the newest release. Only changed in tests. */
+    String releases = "https://api.github.com/repos/Spoof14/zip-picker/releases/latest";
+    /** Null where the user has to update by hand. */
+    private final Installer installer;
     private final Picker picker;
     /** Whether files can go anywhere, or only inside Downloads, as on Android. */
     private final boolean anyFolder;
@@ -22,11 +36,13 @@ class Api {
     /** This app's version, such as 1.0.12, or empty if unknown. */
     private final String version;
 
-    Api(Picker picker, boolean anyFolder, BooleanSupplier metered, String version) {
+    Api(Picker picker, boolean anyFolder, BooleanSupplier metered, String version,
+        Installer installer) {
         this.picker = picker;
         this.anyFolder = anyFolder;
         this.metered = metered;
         this.version = version;
+        this.installer = installer;
     }
 
     /** Does what the page asked for, and returns the answer as JSON. */
@@ -48,6 +64,9 @@ class Api {
                 return picker.entries() == null ? null : describe();
             case "update":
                 return update();
+            case "install":
+                install();
+                return null;
             case "folder":
                 return new JSONObject().put("path", describe(folder(body.optString("folder"))))
                         .put("any", anyFolder).put("wifi", metered != null);
@@ -82,22 +101,56 @@ class Api {
         }
     }
 
-    /** Finds the newest release. Returns its version if it's newer than this one, or else null. */
-    private String update() {
+    /** Reads about the newest release. Returns it if it's newer than this version, or else null. */
+    private JSONObject newerRelease() throws Exception {
         if (version.isEmpty()) return null;
+        HttpURLConnection c = (HttpURLConnection) new URL(releases).openConnection();
+        c.setConnectTimeout(10_000);
+        c.setReadTimeout(10_000);
+        c.setRequestProperty("User-Agent", "ZipPicker/1.0");
+        try (Scanner in = new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A")) {
+            JSONObject release = new JSONObject(in.next());
+            return newer(number(release), version) ? release : null;
+        }
+    }
+
+    private static String number(JSONObject release) throws JSONException {
+        return release.getString("tag_name").replaceFirst("^v", "");
+    }
+
+    private JSONObject update() {
         try {
-            HttpURLConnection c = (HttpURLConnection) new URL(
-                    "https://api.github.com/repos/Spoof14/zip-picker/releases/latest").openConnection();
-            c.setConnectTimeout(10_000);
-            c.setReadTimeout(10_000);
-            c.setRequestProperty("User-Agent", "ZipPicker/1.0");
-            try (Scanner in = new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A")) {
-                String latest = new JSONObject(in.next()).getString("tag_name").replaceFirst("^v", "");
-                return newer(latest, version) ? JSONObject.quote(latest) : null;
-            }
+            JSONObject release = newerRelease();
+            return release == null ? null : new JSONObject().put("version", number(release))
+                    .put("install", installer != null);
         } catch (Exception e) {
             return null; // Offline, for example. It's checked again next time.
         }
+    }
+
+    /** Downloads the newest version, checks that it arrived intact, and starts installing it. */
+    private void install() throws Exception {
+        Picker.Job j = picker.job();
+        if (j != null && j.running) {
+            throw new PickerException("Let the download finish, or stop it, before updating.");
+        }
+        JSONObject release = newerRelease();
+        if (release == null) throw new PickerException("You already have the newest version.");
+        JSONArray assets = release.getJSONArray("assets");
+        for (int i = 0; i < assets.length(); i++) {
+            JSONObject asset = assets.getJSONObject(i);
+            if (!asset.getString("name").equals(installer.assetName())) continue;
+            Remote remote = new Remote(asset.getString("browser_download_url"));
+            byte[] data = remote.read(0, Math.toIntExact(remote.size()));
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(data);
+            String digest = String.format("sha256:%064x", new BigInteger(1, hash));
+            if (!digest.equals(asset.getString("digest"))) {
+                throw new PickerException("The update arrived damaged. Try again.");
+            }
+            installer.install(data);
+            return;
+        }
+        throw new PickerException("The new version isn't ready yet. Try again in a few minutes.");
     }
 
     static boolean newer(String a, String b) {

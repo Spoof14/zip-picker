@@ -66,6 +66,8 @@ jobs:
             --jlink-options "--strip-debug --no-header-files --no-man-pages --compress zip-9"
       - name: Try the packaged app on a real download
         run: bash .github/windows-test.sh
+      - name: Try updating the packaged app
+        run: bash .github/update-test.sh ZipPicker.exe
       - run: 7z a -tzip zip-picker-windows.zip ZipPicker
       - uses: actions/upload-artifact@v7
         with: { name: zip-picker-windows, path: zip-picker-windows.zip }

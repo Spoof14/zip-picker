@@ -26,7 +26,7 @@ public class DesktopTest {
 
     @Before
     public void start() throws Exception {
-        app = new Desktop(tmp.getRoot(), 0);
+        app = new Desktop(tmp.getRoot(), 0, null);
     }
 
     @After
