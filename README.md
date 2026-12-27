@@ -16,11 +16,13 @@ Unfinished files end in `.part`. Keep them to continue later, or delete them if 
 
 - The server must support partial downloads (HTTP range requests).
 - RAR, 7z, password-protected ZIPs, and compression other than Deflate aren't supported.
-- Each build is signed with a new key, so uninstall the old version before installing a new one. Your downloaded files stay.
+- Versions up to 1.0.4 were signed with temporary keys. Uninstall them once before installing a newer version. Your downloaded files stay.
 
 ## Development
 
 Every push to `main` is tested, then published as a release by [GitHub Actions](.github/workflows/build.yml).
+
+Releases are signed with the key in the `SIGNING_KEY` repository secret (a base64 PKCS12 keystore). Without it, builds are tested but not released.
 
 - `./gradlew testDebugUnitTest` tests the download code.
 - `./gradlew connectedDebugAndroidTest` tests the app on a device or emulator.

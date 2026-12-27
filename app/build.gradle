@@ -2,6 +2,8 @@ plugins {
     id 'com.android.application' version '8.13.0'
 }
 
+// Set by the GitHub build. Without it, releases are signed with this machine's debug key.
+def keystore = System.getenv('SIGNING_KEYSTORE')
 def build = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
 
 android {
@@ -17,10 +19,20 @@ android {
         versionName = "1.0.$build"
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
     }
+    signingConfigs {
+        if (keystore) {
+            permanent {
+                storeFile = file(keystore)
+                // Not a secret: the keystore itself is what's kept private.
+                storePassword = 'zip-picker'
+                keyAlias = 'zip-picker'
+                keyPassword = 'zip-picker'
+            }
+        }
+    }
     buildTypes {
         release {
-            // Signed with the build machine's debug key, so each CI build has a different signature.
-            signingConfig = signingConfigs.debug
+            signingConfig = keystore ? signingConfigs.permanent : signingConfigs.debug
         }
     }
     compileOptions {
