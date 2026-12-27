@@ -55,6 +55,7 @@ adb shell ls -l /sdcard/Download/ZipPicker || true
 finished=no
 if [ $updated = yes ]; then
   if adb shell ls /sdcard/Download/ZipPicker | grep -q '[.]part$'; then echo "The download was interrupted"; fi
+  sleep 5 # Android closes the app if it is opened before the installation has fully finished.
   adb shell am start -n io.github.spoof14.zippicker/.MainActivity
   for i in $(seq 45); do
     if [ "$(adb shell sha256sum /sdcard/Download/ZipPicker/big.bin 2> /dev/null | cut -d' ' -f1)" = "$(hash "$work/big.bin")" ]; then
