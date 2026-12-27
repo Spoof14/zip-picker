@@ -46,6 +46,30 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: { name: zip-picker, path: zip-picker.apk }
 
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v6
+      - run: ./gradlew -p desktop test installDist
+      - name: Package with its own Java
+        run: |
+          jpackage --type app-image --name ZipPicker --app-version "1.0.$GITHUB_RUN_NUMBER" \
+            --input desktop/build/install/zip-picker/lib --main-jar zip-picker.jar \
+            --main-class io.github.spoof14.zippicker.Desktop --icon desktop/icon.ico --win-console \
+            --add-modules java.base,jdk.httpserver,jdk.crypto.ec,jdk.charsets \
+            --jlink-options "--strip-debug --no-header-files --no-man-pages --compress zip-9"
+      - name: Try the packaged app on a real download
+        run: bash .github/windows-test.sh
+      - run: 7z a -tzip zip-picker-windows.zip ZipPicker
+      - uses: actions/upload-artifact@v7
+        with: { name: zip-picker-windows, path: zip-picker-windows.zip }
+
   emulator:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -72,16 +96,16 @@ jobs:
 
   release:
     # Doesn't wait for the emulator job for now: a rare crash on Android 14 is still being tracked down.
-    needs: [build]
+    needs: [build, windows]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.outputs.signed == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
-        with: { name: zip-picker }
+        with: { pattern: zip-picker*, merge-multiple: true }
       - run: >
-          gh release create "v1.0.$GITHUB_RUN_NUMBER" zip-picker.apk
+          gh release create "v1.0.$GITHUB_RUN_NUMBER" zip-picker.apk zip-picker-windows.zip
           --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

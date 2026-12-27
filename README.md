@@ -1,12 +1,14 @@
 # Zip Picker
 
-An Android app that downloads only the files you want from a ZIP on the web, without downloading the whole ZIP.
+An app for Android and Windows that downloads only the files you want from a ZIP on the web, without downloading the whole ZIP.
 
 **[Download the latest APK](https://github.com/Spoof14/zip-picker/releases/latest/download/zip-picker.apk)** (Android 10 or newer)
 
+**[Download for Windows](https://github.com/Spoof14/zip-picker/releases/latest/download/zip-picker-windows.zip)** (64-bit). Unzip it and run `ZipPicker.exe`: Zip Picker opens in your browser. Keep its black window open while you use it, and close that window to quit. The first time, Windows may warn about an unknown publisher.
+
 1. Paste a direct link to a ZIP file and tap **Open**.
 2. Tick files or folders, then tap **Download**.
-3. Find them in `Download/ZipPicker`.
+3. Find them in `Download/ZipPicker`, or `Downloads\ZipPicker` on Windows.
 
 Several files, and several parts of large files, download at once. Downloads continue in the background, reconnect after network trouble, and pick up where they left off if you stop them. Each file is checked against the ZIP's checksum. Files you already have are skipped.
 
@@ -25,4 +27,5 @@ Every push to `main` is tested, then published as a release by [GitHub Actions](
 Releases are signed with the key in the `SIGNING_KEY` repository secret (a base64 PKCS12 keystore). Without it, builds are tested but not released.
 
 - `./gradlew testDebugUnitTest` tests the download code.
+- `./gradlew -p desktop run` starts the desktop app, which shares its code and page with the Android app.
 - `./gradlew connectedDebugAndroidTest` tests the app on a device or emulator.

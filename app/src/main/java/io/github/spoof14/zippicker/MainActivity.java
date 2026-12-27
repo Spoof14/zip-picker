@@ -10,13 +10,9 @@ import android.os.Environment;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
-import org.json.JSONArray;
-import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -25,6 +21,7 @@ public class MainActivity extends Activity {
     /** Lives as long as the app, so a download survives the screen being closed. */
     static final Picker PICKER = new Picker(new File(Environment.getExternalStoragePublicDirectory(
             Environment.DIRECTORY_DOWNLOADS), "ZipPicker"));
+    private static final Api API = new Api(PICKER, "Download/ZipPicker");
 
     private final ExecutorService worker = Executors.newCachedThreadPool();
     WebView web;
@@ -61,11 +58,13 @@ public class MainActivity extends Activity {
                 boolean ok = true;
                 String result;
                 try {
-                    result = String.valueOf(handle(action, new JSONObject(body)));
+                    result = API.handle(action, body);
+                    if (action.equals("download")) {
+                        startForegroundService(new Intent(MainActivity.this, DownloadService.class));
+                    }
                 } catch (Exception e) {
                     ok = false;
-                    result = JSONObject.quote(e instanceof PickerException
-                            ? e.getMessage() : "Couldn't do that: " + e.getMessage());
+                    result = Api.error(e);
                 }
                 String js = "reply(" + id + "," + ok + "," + JSONObject.quote(result) + ")";
                 runOnUiThread(() -> {
@@ -73,48 +72,5 @@ public class MainActivity extends Activity {
                 });
             });
         }
-    }
-
-    private Object handle(String action, JSONObject body) throws Exception {
-        switch (action) {
-            case "open":
-                PICKER.open(body.getString("url"));
-                return describe();
-            case "state":
-                return PICKER.entries() == null ? null : describe();
-            case "download":
-                JSONArray a = body.getJSONArray("ids");
-                List<Integer> ids = new ArrayList<>();
-                for (int i = 0; i < a.length(); i++) ids.add(a.getInt(i));
-                PICKER.start(ids, body.getInt("connections"));
-                startForegroundService(new Intent(this, DownloadService.class));
-                return null;
-            case "stop":
-                PICKER.stop();
-                return null;
-            case "status":
-                return status();
-            default:
-                throw new IllegalArgumentException(action);
-        }
-    }
-
-    private static JSONObject describe() throws JSONException {
-        JSONArray files = new JSONArray();
-        for (ZipIndex.Entry e : PICKER.entries()) {
-            files.put(new JSONObject().put("name", e.name).put("size", e.size)
-                    .put("packed", e.packed).put("ok", e.supported()));
-        }
-        return new JSONObject().put("size", PICKER.zipSize()).put("files", files);
-    }
-
-    private static JSONObject status() throws JSONException {
-        Picker.Job j = PICKER.job();
-        if (j == null) return null;
-        return new JSONObject().put("running", j.running).put("stop", j.stop)
-                .put("active", new JSONArray(j.active)).put("bytes", j.bytes.get())
-                .put("received", j.received.get()).put("total", j.total)
-                .put("files", j.files).put("done", j.done.get()).put("skipped", j.skipped)
-                .put("errors", new JSONArray(j.errors)).put("elapsed", j.seconds());
     }
 }

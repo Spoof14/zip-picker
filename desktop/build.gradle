@@ -1,0 +1,31 @@
+// The desktop app. A separate build, so that it doesn't need the Android tools.
+plugins {
+    id 'application'
+}
+
+def shared = '../app/src'
+
+sourceSets {
+    main {
+        java {
+            srcDir "$shared/main/java"
+            exclude '**/MainActivity.java', '**/DownloadService.java'
+        }
+        resources.srcDir "$shared/main/assets"
+    }
+    test.java.srcDirs += ["$shared/test/java", "$shared/sharedTest/java"]
+}
+
+repositories { mavenCentral() }
+
+dependencies {
+    implementation 'org.json:json:20240303' // Built into Android.
+    testImplementation 'junit:junit:4.13.2'
+}
+
+application.mainClass = 'io.github.spoof14.zippicker.Desktop'
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 17
+    options.encoding = 'UTF-8'
+}

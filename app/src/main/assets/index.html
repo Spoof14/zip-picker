@@ -32,7 +32,7 @@ const $=i=>document.getElementById(i);
 let files=[],root,sel=new Set(),open_=new Set(),timer,running=false,doneText="";
 const fmt=n=>{const u=["B","KB","MB","GB","TB"];let i=0;while(n>=1000&&i<4){n/=1000;i++}return(i?n.toFixed(1):n)+" "+u[i]};
 const waiting=new Map();let nextId=0;
-// MainActivity answers each Native.call by calling reply() with the same id.
+// The app answers each Native.call by calling reply() with the same id.
 function reply(id,ok,json){const [res,rej]=waiting.get(id);waiting.delete(id);const v=JSON.parse(json);ok?res(v):rej(Error(v))}
 const api=(action,body)=>new Promise((res,rej)=>{waiting.set(++nextId,[res,rej]);Native.call(nextId,action,JSON.stringify(body||{}))});
 const say=t=>{$("msg").textContent=t||"";$("msg").hidden=!t};
@@ -59,7 +59,7 @@ function foot(){if(running)return;let s=0,p=0;sel.forEach(i=>{s+=files[i].size;p
  $("sum").textContent=doneText||(sel.size?`${sel.size} selected · ${fmt(p)} to download, ${fmt(s)} on disk`:"Choose files or folders")}
 function setRun(v){running=v;$("dl").hidden=v;$("stop").hidden=!v;$("p").hidden=!v;$("go").disabled=v}
 function show(d){files=d.files;sel.clear();open_.clear();doneText="";$("q").value="";$("errs").textContent="";build();
- $("info").textContent=`${files.length} files in a ${fmt(d.size)} ZIP. Saves to Download/ZipPicker`;$("list").hidden=$("foot").hidden=false;draw()}
+ $("info").textContent=`${files.length} files in a ${fmt(d.size)} ZIP. Saves to ${d.folder}`;$("list").hidden=$("foot").hidden=false;draw()}
 $("f").onsubmit=async e=>{e.preventDefault();say();$("go").disabled=true;$("go").textContent="Opening…";
  try{const d=await api("open",{url:$("url").value});show(d)}
  catch(x){say(x.message)}$("go").disabled=running;$("go").textContent="Open"};

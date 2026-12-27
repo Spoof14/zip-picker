@@ -7,6 +7,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -351,7 +353,10 @@ class Picker {
                     part.delete();
                     throw new PickerException("It arrived damaged (checksum mismatch). Try it again.");
                 }
-                if (!(stored ? part : temp).renameTo(dest)) {
+                try {
+                    Files.move((stored ? part : temp).toPath(), dest.toPath(),
+                            StandardCopyOption.REPLACE_EXISTING);
+                } catch (IOException e) {
                     throw new PickerException(
                             "Can't save it. A file with this name may already exist.");
                 }
@@ -369,6 +374,10 @@ class Picker {
         File f = root;
         for (String p : name.split("/")) {
             p = p.replaceAll("[\\x00-\\x1f:*?\"<>|]", "_").replaceAll("[. ]+$", "");
+            // Windows keeps these names for devices.
+            if (File.separatorChar == '\\' && p.matches("(?i)(con|prn|aux|nul|com\\d|lpt\\d)(\\..*)?")) {
+                p = "_" + p;
+            }
             if (!p.isEmpty()) f = new File(f, p);
         }
         if (f == root) throw new PickerException("This file has no usable name.");
