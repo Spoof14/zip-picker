@@ -105,9 +105,22 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - name: See if the app changed since the last release
+        id: changed
+        run: |
+          last=$(git describe --tags --abbrev=0 --match 'v*')
+          if [ "$GITHUB_EVENT_NAME" = push ] && git diff --quiet "$last" HEAD -- \
+              app/src/main app/build.gradle desktop/src/main desktop/build.gradle desktop/icon.ico; then
+            echo "Only tests or documents changed since $last, so there's nothing to release."
+          else
+            echo "app=yes" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/download-artifact@v8
         with: { pattern: zip-picker*, merge-multiple: true }
-      - run: >
+      - if: steps.changed.outputs.app == 'yes'
+        run: >
           gh release create "v1.0.$GITHUB_RUN_NUMBER" zip-picker.apk zip-picker-windows.zip
           --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes
         env:

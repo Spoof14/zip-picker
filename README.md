@@ -28,7 +28,7 @@ The app asks GitHub for the newest version when it starts, and can install it fo
 
 ## Development
 
-Every push to `main` is tested, then published as a release by [GitHub Actions](.github/workflows/build.yml).
+Every push to `main` is tested. If the app itself changed, it's then published as a release by [GitHub Actions](.github/workflows/build.yml).
 
 Releases are signed with the key in the `SIGNING_KEY` repository secret (a base64 PKCS12 keystore). Without it, builds are tested but not released.
 
