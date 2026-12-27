@@ -90,12 +90,13 @@ jobs:
       - uses: ReactiveCircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          target: google_apis
+          # Without Google Play services: when they restart, Android also ends apps using their fonts.
+          target: default
           arch: x86_64
           script: bash .github/emulator-test.sh
 
   release:
-    # Doesn't wait for the emulator job for now: a rare crash on Android 14 is still being tracked down.
+    # Doesn't wait for the emulator job for now: its test setup was just changed and has yet to prove itself.
     needs: [build, windows]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.outputs.signed == 'true'
     runs-on: ubuntu-latest
