@@ -4,6 +4,7 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
+import android.net.ConnectivityManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -21,18 +22,20 @@ public class MainActivity extends Activity {
     /** Lives as long as the app, so a download survives the screen being closed. */
     static final Picker PICKER = new Picker(new File(Environment.getExternalStoragePublicDirectory(
             Environment.DIRECTORY_DOWNLOADS), "ZipPicker"));
-    private static final Api API = new Api(PICKER, "Download/ZipPicker");
 
     private final ExecutorService worker = Executors.newCachedThreadPool();
+    private Api api;
     WebView web;
 
     @Override
     @SuppressLint("SetJavaScriptEnabled") // Only the bundled page is ever loaded.
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        api = new Api(PICKER, false,
+                getSystemService(ConnectivityManager.class)::isActiveNetworkMetered);
         web = new WebView(this);
         web.getSettings().setJavaScriptEnabled(true);
-        web.getSettings().setDomStorageEnabled(true); // Remembers the connections setting.
+        web.getSettings().setDomStorageEnabled(true); // Remembers the settings.
         web.addJavascriptInterface(new Bridge(), "Native");
         setContentView(web);
         web.loadUrl("file:///android_asset/index.html");
@@ -58,7 +61,7 @@ public class MainActivity extends Activity {
                 boolean ok = true;
                 String result;
                 try {
-                    result = API.handle(action, body);
+                    result = api.handle(action, body);
                     if (action.equals("download")) {
                         startForegroundService(new Intent(MainActivity.this, DownloadService.class));
                     }

@@ -63,7 +63,9 @@ public class DesktopTest {
             JSONObject zip = new JSONObject(
                     api(token, "open", new JSONObject().put("url", s.url("/x.zip"))).body());
             assertEquals(5, zip.getJSONArray("files").length());
-            assertEquals(tmp.getRoot().getPath(), zip.getString("folder"));
+            String chosen = new File(tmp.getRoot(), "chosen").getPath();
+            assertEquals(chosen, new JSONObject(api(token, "folder",
+                    new JSONObject().put("folder", chosen)).body()).getString("path"));
             api(token, "download", new JSONObject("{\"ids\":[0,1],\"connections\":4}"));
             JSONObject status;
             do {

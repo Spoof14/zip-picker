@@ -38,7 +38,7 @@ class Desktop {
     private final List<String> hosts;
 
     Desktop(File root, int port) throws IOException {
-        api = new Api(new Picker(root), root.getPath());
+        api = new Api(new Picker(root), true, null);
         server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 0);
         hosts = List.of("127.0.0.1:" + port(), "localhost:" + port());
         server.setExecutor(Executors.newCachedThreadPool());

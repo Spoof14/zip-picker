@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.net.ConnectivityManager;
 import android.net.wifi.WifiManager;
 import android.os.Handler;
 import android.os.IBinder;
@@ -19,12 +20,14 @@ public class DownloadService extends Service {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private NotificationManager notifications;
+    private ConnectivityManager connectivity;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
 
     @Override
     @SuppressWarnings({"deprecation", "WakelockTimeout"}) // Released in onDestroy.
     public void onCreate() {
+        connectivity = getSystemService(ConnectivityManager.class);
         notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(
                 CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW));
@@ -48,12 +51,14 @@ public class DownloadService extends Service {
     private void tick(int startId) {
         Picker.Job j = MainActivity.PICKER.job();
         if (j != null && j.running) {
+            // Also true without any network, so losing Wi-Fi pauses instead of failing.
+            j.paused = j.wifiOnly && connectivity.isActiveNetworkMetered();
             notifications.notify(PROGRESS, progress());
             handler.postDelayed(() -> tick(startId), 1000);
             return;
         }
         if (j != null && (!j.stop || !j.errors.isEmpty())) {
-            String text = j.done.get() + " of " + j.files + " files saved to Download/ZipPicker";
+            String text = j.done.get() + " of " + j.files + " files saved";
             notifications.notify(FINISHED, base(
                     j.errors.isEmpty() ? "Download finished" : "Download finished with problems",
                     text).setAutoCancel(true).build());
@@ -65,7 +70,7 @@ public class DownloadService extends Service {
         Picker.Job j = MainActivity.PICKER.job();
         int percent = j == null || j.total == 0 ? 0 : (int) (j.bytes.get() * 100 / j.total);
         String text = j == null ? "" : j.done.get() + " of " + j.files + " files, " + percent + "%";
-        return base("Downloading", text).setOngoing(true).setOnlyAlertOnce(true)
+        return base(j != null && j.paused ? "Waiting for Wi-Fi" : "Downloading", text).setOngoing(true).setOnlyAlertOnce(true)
                 .setProgress(100, percent, false).build();
     }
 

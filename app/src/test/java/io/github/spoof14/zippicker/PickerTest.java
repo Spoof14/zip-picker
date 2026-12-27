@@ -27,6 +27,12 @@ public class PickerTest {
     @Rule
     public TemporaryFolder tmp = new TemporaryFolder();
 
+    private static Picker.Options connections(int n) {
+        Picker.Options o = new Picker.Options();
+        o.connections = n;
+        return o;
+    }
+
     private static Picker.Job finish(Picker p) throws InterruptedException {
         for (int i = 0; i < 600 && p.job().running; i++) Thread.sleep(50);
         assertFalse("still running", p.job().running);
@@ -43,13 +49,13 @@ public class PickerTest {
         try (TestServer s = new TestServer(TestServer.sampleZip())) {
             p.open(s.url("/moved"));
             assertEquals("blåbær.txt", p.entries().get(4).name);
-            p.start(List.of(0, 1, 2, 3), 4);
+            p.start(List.of(0, 1, 2, 3), connections(4), false);
             Picker.Job j = finish(p);
             assertEquals(List.of(), j.errors);
             assertEquals(4, j.done.get());
             assertEquals(j.total, j.bytes.get());
 
-            p.start(List.of(0, 4), 4);
+            p.start(List.of(0, 4), connections(4), false);
             j = finish(p);
             assertEquals(1, j.skipped);
             assertEquals(2, j.done.get());
@@ -91,12 +97,12 @@ public class PickerTest {
             p.open(s.url("/x.zip"));
             for (int id = 0; id < 2; id++) {
                 s.sent.set(0);
-                p.start(List.of(id), 2);
+                p.start(List.of(id), connections(2), false);
                 while (p.job().bytes.get() < 24_000_000) Thread.sleep(5);
                 p.stop();
                 assertEquals(0, finish(p).done.get());
                 long before = s.sent.get();
-                p.start(List.of(id), 2);
+                p.start(List.of(id), connections(2), false);
                 Picker.Job j = finish(p);
                 assertEquals(List.of(), j.errors);
                 assertEquals(1, j.done.get());
@@ -126,7 +132,7 @@ public class PickerTest {
             Picker p = new Picker(new File(tmp.getRoot(), "lanes" + lanes));
             try (TestServer s = new TestServer(out.toByteArray())) {
                 p.open(s.url("/x.zip"));
-                p.start(ids, lanes);
+                p.start(ids, connections(lanes), false);
                 assertEquals(List.of(), finish(p).errors);
                 assertEquals(300, p.job().done.get());
                 assertTrue("connections: " + s.mostOpen, s.mostOpen.get() <= lanes + 1);
@@ -143,11 +149,50 @@ public class PickerTest {
         try (TestServer s = new TestServer(TestServer.sampleZip())) {
             p.open(s.url("/x.zip"));
             s.gone = true;
-            p.start(List.of(0, 1, 2, 4), 4);
+            p.start(List.of(0, 1, 2, 4), connections(4), false);
             Picker.Job j = finish(p);
             assertEquals(1, j.errors.size());
             assertTrue(j.errors.get(0), j.errors.get(0).contains("expired"));
         }
+    }
+
+    @Test
+    public void savesToOneChosenFolder() throws Exception {
+        Picker p = new Picker(new File(tmp.getRoot(), "unused"));
+        try (TestServer s = new TestServer(TestServer.sampleZip())) {
+            p.open(s.url("/x.zip"));
+            Picker.Options o = new Picker.Options();
+            o.folder = new File(tmp.getRoot(), "chosen");
+            o.flat = true;
+            p.start(List.of(0, 1), o, false);
+            assertEquals(List.of(), finish(p).errors);
+            assertArrayEquals(TestServer.RAW, bytes(o.folder, "raw.bin"));
+            assertEquals(2, o.folder.list().length);
+            assertFalse(p.root.exists());
+        }
+    }
+
+    @Test
+    public void waitsWhilePaused() throws Exception {
+        Picker p = new Picker(tmp.getRoot());
+        try (TestServer s = new TestServer(TestServer.sampleZip())) {
+            s.delay = 30;
+            p.open(s.url("/x.zip"));
+            p.start(List.of(0), connections(1), true);
+            Thread.sleep(600);
+            assertEquals("starts paused", 0, p.job().received.get());
+            p.job().paused = false;
+            while (p.job().received.get() == 0) Thread.sleep(5);
+            p.job().paused = true;
+            Thread.sleep(300);
+            long before = p.job().received.get();
+            Thread.sleep(600);
+            assertEquals("stays paused", before, p.job().received.get());
+            assertTrue(p.job().running);
+            p.job().paused = false;
+            assertEquals(List.of(), finish(p).errors);
+        }
+        assertArrayEquals(TestServer.RAW, bytes(p.root, "photos/raw.bin"));
     }
 
     @Test
@@ -157,7 +202,7 @@ public class PickerTest {
         Picker p = new Picker(tmp.getRoot());
         try (TestServer s = new TestServer(zip)) {
             p.open(s.url("/x.zip"));
-            p.start(List.of(0), 4);
+            p.start(List.of(0), connections(4), false);
             assertEquals(1, finish(p).errors.size());
         }
         assertFalse(new File(tmp.getRoot(), "photos/raw.bin").exists());
@@ -204,7 +249,7 @@ public class PickerTest {
         Picker p = new Picker(tmp.getRoot());
         try (TestServer s = new TestServer(zip)) {
             p.open(s.url("/x.zip"));
-            p.start(List.of(0), 4);
+            p.start(List.of(0), connections(4), false);
             assertEquals(List.of(), finish(p).errors);
         }
         assertArrayEquals(data, bytes(tmp.getRoot(), "a"));

@@ -34,17 +34,50 @@ import java.util.zip.ZipException;
 
 /** The opened ZIP and the current download. Has no Android code, so it runs in plain unit tests. */
 class Picker {
+    /** What the user chose in the settings. */
+    static class Options {
+        int connections = 4;
+        /** Where to save, or null for the usual folder. */
+        File folder;
+        /** Saves all files in one folder, instead of the folders they have in the ZIP. */
+        boolean flat;
+        boolean wifiOnly;
+    }
+
     /** Progress of one download. Written by its worker thread, read by the screen. */
     static class Job {
         final long began = System.nanoTime();
         final List<String> errors = new CopyOnWriteArrayList<>();
+        final File root;
+        final boolean flat, wifiOnly;
         int files, skipped;
         long total;
-        volatile boolean running = true, stop;
+        /** Paused is set from outside, while wifiOnly is on and there is no Wi-Fi. */
+        volatile boolean running = true, stop, paused;
         final Set<String> active = ConcurrentHashMap.newKeySet();
         final AtomicInteger done = new AtomicInteger();
         /** Progress towards total, and the part of it that came over the network this time. */
         final AtomicLong bytes = new AtomicLong(), received = new AtomicLong();
+
+        Job(File root, boolean flat, boolean wifiOnly) {
+            this.root = root;
+            this.flat = flat;
+            this.wifiOnly = wifiOnly;
+        }
+
+        /** Where a file will be saved. */
+        File target(ZipIndex.Entry e) throws PickerException {
+            return safePath(root, flat ? shortName(e) : e.name);
+        }
+
+        /**
+         * Holds a file's data as it is in the ZIP until all of it has arrived, so that a later
+         * download can continue it. The checksum in the name keeps different files with one name
+         * apart.
+         */
+        File partFile(ZipIndex.Entry e) throws PickerException {
+            return new File(String.format(Locale.ROOT, "%s.%08x.part", target(e), e.crc));
+        }
 
         double seconds() {
             return (System.nanoTime() - began) / 1e9;
@@ -93,38 +126,40 @@ class Picker {
         }
     }
 
-    synchronized void start(List<Integer> ids, int connections) throws IOException {
+    synchronized void start(List<Integer> ids, Options options, boolean paused) throws IOException {
         requireIdle();
-        int lanes = Math.max(1, Math.min(connections, MAX_CONNECTIONS));
+        int lanes = Math.max(1, Math.min(options.connections, MAX_CONNECTIONS));
         List<ZipIndex.Entry> todo = new ArrayList<>();
         List<Long> temporary = new ArrayList<>();
         Set<String> paths = new HashSet<>();
         long need = 0;
-        Job j = new Job();
+        File folder = options.folder == null ? root : options.folder;
+        Job j = new Job(folder, options.flat, options.wifiOnly);
+        j.paused = paused;
         for (int id : ids) {
             ZipIndex.Entry e = entries.get(id);
             j.files++;
-            if (have(e)) {
+            if (have(j, e)) {
                 j.skipped++;
-            } else if (!paths.add(safePath(root, e.name).getPath().toLowerCase(Locale.ROOT))) {
+            } else if (!paths.add(j.target(e).getPath().toLowerCase(Locale.ROOT))) {
                 j.errors.add(shortName(e) + ": Another chosen file has the same name.");
             } else {
                 todo.add(e);
-                need += e.size - partFile(e).length();
+                need += e.size - j.partFile(e).length();
                 if (e.method != 0) temporary.add(e.packed);
                 j.total += e.packed;
             }
         }
         if (j.files == 0) throw new PickerException("Choose at least one file.");
         j.done.set(j.skipped);
-        if (!root.isDirectory() && !root.mkdirs()) {
-            throw new PickerException("Can't create the folder " + root + ". Check that Zip Picker "
-                    + "is allowed to use storage.");
+        if (!folder.isDirectory() && !folder.mkdirs()) {
+            throw new PickerException("Can't create the folder " + folder + ". Choose another one "
+                    + "in Settings.");
         }
         // Compressed files need room for both forms while they are unpacked.
         temporary.sort(Collections.reverseOrder());
         for (long t : temporary.subList(0, Math.min(lanes, temporary.size()))) need += t;
-        long free = root.getUsableSpace();
+        long free = folder.getUsableSpace();
         if (need > free) {
             throw new PickerException(String.format(Locale.US, "Not enough space: these files need "
                     + "%.1f GB and %.1f GB is free.", need / 1e9, free / 1e9));
@@ -139,9 +174,9 @@ class Picker {
         if (j != null) j.stop = true;
     }
 
-    private boolean have(ZipIndex.Entry e) {
+    private boolean have(Job j, ZipIndex.Entry e) {
         try {
-            File f = safePath(root, e.name);
+            File f = j.target(e);
             return f.isFile() && f.length() == e.size;
         } catch (PickerException ex) {
             return false;
@@ -150,14 +185,6 @@ class Picker {
 
     private static String shortName(ZipIndex.Entry e) {
         return e.name.substring(e.name.lastIndexOf('/') + 1);
-    }
-
-    /**
-     * Holds a file's data as it is in the ZIP until all of it has arrived, so that a later download
-     * can continue it. The checksum in the name keeps different files with one name apart.
-     */
-    private File partFile(ZipIndex.Entry e) throws PickerException {
-        return new File(String.format(Locale.ROOT, "%s.%08x.part", safePath(root, e.name), e.crc));
     }
 
     /** Downloads up to {@code lanes} files at once, over at most {@code lanes} connections. */
@@ -195,7 +222,7 @@ class Picker {
         }
     }
 
-    private class FileDownload {
+    private static class FileDownload {
         final Job job;
         final Remote remote;
         final ZipIndex.Entry entry;
@@ -213,8 +240,8 @@ class Picker {
             this.entry = entry;
             this.network = network;
             this.pieces = pieces;
-            dest = safePath(root, entry.name);
-            part = partFile(entry);
+            dest = job.target(entry);
+            part = job.partFile(entry);
         }
 
         /** Saves the file. Returns false if the user stopped it. */
@@ -245,7 +272,7 @@ class Picker {
         /** Asks for a piece. The caller must already hold a permit, which take() gives back. */
         private void request(long start, int length) {
             pending.add(network.submit(() -> remote.fetch(start, length, () -> job.stop || failed,
-                    n -> {
+                    () -> job.paused, n -> {
                         job.received.addAndGet(n);
                         count(n);
                     })));

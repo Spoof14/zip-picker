@@ -11,7 +11,11 @@ button{height:48px;padding:0 20px;font:inherit;font-weight:600;border:0;border-r
 button:disabled{opacity:.45}button.alt{background:none;color:var(--ink);border:1px solid var(--line)}
 :focus-visible{outline:3px solid var(--acc);outline-offset:2px}
 #msg{color:var(--bad);margin:12px 0}#info,.note{color:var(--dim);margin:14px 0 10px;font-size:14px;overflow-wrap:anywhere}
-select{height:44px;padding:0 10px;margin:0 6px;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px}
+details{margin-top:12px}summary{padding:10px 0;font-weight:600;cursor:pointer}
+fieldset{border:1px solid var(--line);border-radius:12px;background:var(--card);margin:0;padding:16px;display:grid;gap:18px;min-width:0}
+fieldset:disabled{opacity:.55}fieldset div{display:grid;gap:6px;justify-items:start}small{display:block;color:var(--dim);font-size:14px;overflow-wrap:anywhere}
+.check{display:flex;gap:12px;align-items:flex-start}.check input{width:22px;height:22px;margin:1px 0 0;flex:none;accent-color:var(--acc)}
+select{height:44px;padding:0 10px;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px}
 #tree{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-top:10px;overflow:hidden}
 .row{display:flex;align-items:center;min-height:48px;border-bottom:1px solid var(--line);padding-right:14px}
 .row label{display:flex;padding:12px}.row input{width:22px;height:22px;accent-color:var(--acc);margin:0}
@@ -23,8 +27,14 @@ progress{width:100%;height:8px;accent-color:var(--acc);margin-bottom:8px}
 #errs{color:var(--bad);font-size:14px;max-height:110px;overflow:auto;overflow-wrap:anywhere}
 </style></head><body><main><h1>Zip Picker</h1>
 <form id="f"><input id="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Direct link to a ZIP file" placeholder="Paste a direct link to a ZIP file"><button id="go">Open</button></form>
+<details id="settings"><summary>Settings</summary><fieldset id="opts">
+<div><label for="folder">Save to</label><input id="folder" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="ZipPicker"><small id="where"></small></div>
+<div><label for="n">Connections at once</label><select id="n"><option>1<option>2<option selected>4<option>8</select><small>More can be faster. Use fewer if downloads fail.</small></div>
+<label class="check"><input id="keep" type="checkbox" checked><span>Keep the ZIP's folders<small>Turn off to save all files in one folder.</small></span></label>
+<label class="check" id="wifirow" hidden><input id="wifi" type="checkbox"><span>Only download on Wi-Fi<small>Waits while you're on mobile data.</small></span></label>
+</fieldset></details>
 <p id="msg" role="alert" hidden></p>
-<section id="list" hidden><p id="info"></p><p class="note"><label>Connections at once <select id="n"><option>1<option>2<option selected>4<option>8</select></label> Use fewer if downloads fail.</p><input id="q" type="search" aria-label="Search files" placeholder="Search files"><div id="tree"></div><p id="more" class="note" hidden></p></section></main>
+<section id="list" hidden><p id="info"></p><input id="q" type="search" aria-label="Search files" placeholder="Search files"><div id="tree"></div><p id="more" class="note" hidden></p></section></main>
 <footer id="foot" hidden><div><progress id="p" max="1" value="0" aria-label="Download progress" hidden></progress><div id="errs"></div>
 <div class="bar"><span id="sum"></span><button id="dl">Download</button><button id="stop" class="alt" hidden>Stop</button></div></div></footer>
 <script>
@@ -57,20 +67,25 @@ function draw(){const out=[],q=$("q").value.trim().toLowerCase();let hidden=0;co
  $("more").hidden=!hidden&&!!out.length;$("more").textContent=out.length?hidden+" more not shown. Search to narrow the list.":"No files match.";foot()}
 function foot(){if(running)return;let s=0,p=0;sel.forEach(i=>{s+=files[i].size;p+=files[i].packed});$("dl").disabled=!sel.size;
  $("sum").textContent=doneText||(sel.size?`${sel.size} selected · ${fmt(p)} to download, ${fmt(s)} on disk`:"Choose files or folders")}
-function setRun(v){running=v;$("dl").hidden=v;$("stop").hidden=!v;$("p").hidden=!v;$("go").disabled=v}
+function setRun(v){running=v;$("dl").hidden=v;$("stop").hidden=!v;$("p").hidden=!v;$("go").disabled=$("opts").disabled=v}
 function show(d){files=d.files;sel.clear();open_.clear();doneText="";$("q").value="";$("errs").textContent="";build();
- $("info").textContent=`${files.length} files in a ${fmt(d.size)} ZIP. Saves to ${d.folder}`;$("list").hidden=$("foot").hidden=false;draw()}
+ $("info").textContent=`${files.length} files in a ${fmt(d.size)} ZIP. Saves to ${$("where").textContent}`;$("list").hidden=$("foot").hidden=false;draw()}
 $("f").onsubmit=async e=>{e.preventDefault();say();$("go").disabled=true;$("go").textContent="Opening…";
  try{const d=await api("open",{url:$("url").value});show(d)}
  catch(x){say(x.message)}$("go").disabled=running;$("go").textContent="Open"};
 $("q").oninput=draw;
-$("n").value=localStorage.connections||4;$("n").onchange=()=>localStorage.connections=$("n").value;
-$("dl").onclick=async()=>{say();$("errs").textContent="";try{await api("download",{ids:[...sel],connections:+$("n").value});setRun(true);draw();poll()}catch(x){say(x.message);scrollTo(0,0)}};
+const options=()=>({connections:+$("n").value,folder:$("folder").value,flat:!$("keep").checked,wifiOnly:$("wifi").checked});
+async function showFolder(){try{const f=await api("folder",options());$("where").textContent=f.path;$("wifirow").hidden=!f.wifi;
+ $("folder").placeholder=f.any?"ZipPicker, or a full path like D:\\Files":"ZipPicker";
+ if(files.length)$("info").textContent=$("info").textContent.replace(/Saves to .*/,()=>"Saves to "+f.path)}catch(x){say(x.message)}}
+const saved=JSON.parse(localStorage.settings||"{}");$("n").value=saved.connections||4;$("folder").value=saved.folder||"";$("keep").checked=!saved.flat;$("wifi").checked=!!saved.wifiOnly;
+$("opts").onchange=()=>{localStorage.settings=JSON.stringify(options());showFolder()};
+$("dl").onclick=async()=>{say();$("errs").textContent="";try{await api("download",{ids:[...sel],...options()});setRun(true);draw();poll()}catch(x){say(x.message);scrollTo(0,0)}};
 $("stop").onclick=()=>api("stop").catch(x=>say(x.message));
 async function poll(){clearTimeout(timer);let j;try{j=await api("status")}catch(x){say(x.message);timer=setTimeout(poll,3000);return}
  if(!j)return;say();$("foot").hidden=false;$("p").value=j.total?j.bytes/j.total:0;
  $("errs").textContent=j.errors.map(e=>e.name.split("/").pop()+": "+e.error).join("\n");$("errs").style.whiteSpace="pre-line";
- if(j.running){setRun(true);$("sum").textContent=`${j.done} of ${j.files} done · ${fmt(j.bytes)} of ${fmt(j.total)} · ${fmt(Math.round(j.received/Math.max(j.elapsed,1)))}/s · ${j.active.length==1?j.active[0].split("/").pop():j.active.length+" files at once"}`;timer=setTimeout(poll,700)}
+ if(j.running){setRun(true);$("sum").textContent=(j.paused?"Waiting for Wi-Fi · ":"")+`${j.done} of ${j.files} done · ${fmt(j.bytes)} of ${fmt(j.total)} · ${fmt(Math.round(j.received/Math.max(j.elapsed,1)))}/s · ${j.active.length==1?j.active[0].split("/").pop():j.active.length+" files at once"}`;timer=setTimeout(poll,700)}
  else{setRun(false);doneText=(j.stop?"Stopped. Download again to continue. ":j.errors.length?"Finished with problems. ":"Finished. ")+`${j.done} of ${j.files} files saved`+(j.skipped?` (${j.skipped} already there)`:"");files.length?draw():($("sum").textContent=doneText,$("dl").disabled=true)}}
-api("state").then(d=>{if(d){show(d);poll()}});
+showFolder().then(()=>api("state")).then(d=>{if(d){show(d);poll()}});
 </script></body></html>

@@ -90,9 +90,11 @@ class Remote {
 
     /**
      * Reads a whole range, reconnecting where a connection drops. Safe to call from several threads.
-     * Calls {@code received} with the size of each piece. Returns null if {@code stopped} says so.
+     * Calls {@code received} with the size of each piece. Returns null if {@code stopped} says so,
+     * and stays disconnected while {@code paused} does.
      */
-    byte[] fetch(long start, int length, BooleanSupplier stopped, IntConsumer received)
+    byte[] fetch(long start, int length, BooleanSupplier stopped, BooleanSupplier paused,
+                 IntConsumer received)
             throws IOException {
         if (start < 0 || length < 0 || start + length > size) {
             throw new PickerException("The ZIP is damaged.");
@@ -101,11 +103,15 @@ class Remote {
         int pos = 0, fails = 0;
         while (pos < length) {
             if (stopped.getAsBoolean()) return null;
+            if (paused.getAsBoolean()) {
+                pause(250, stopped);
+                continue;
+            }
             HttpURLConnection c = null;
             try {
                 c = open(start + pos, start + length - 1);
                 InputStream in = c.getInputStream();
-                while (pos < length) {
+                while (pos < length && !paused.getAsBoolean()) {
                     if (stopped.getAsBoolean()) return null;
                     int n = in.read(out, pos, Math.min(64 * 1024, length - pos));
                     if (n < 0) throw new IOException("the connection was cut off");
@@ -113,12 +119,14 @@ class Remote {
                     fails = 0;
                     received.accept(n);
                 }
+                if (pos < length) continue;
                 in.close(); // Closed but not disconnected, so the next request can reuse it.
                 c = null;
             } catch (PickerException e) {
                 throw e;
             } catch (IOException e) {
                 if (pos == length) break;
+                if (paused.getAsBoolean()) continue; // Losing Wi-Fi also cuts the connection.
                 if (++fails > MAX_RETRIES) {
                     throw new PickerException("The connection kept failing (" + e.getMessage() + ").");
                 }
@@ -143,6 +151,6 @@ class Remote {
     }
 
     byte[] read(long start, int length) throws IOException {
-        return fetch(start, length, () -> false, n -> { });
+        return fetch(start, length, () -> false, () -> false, n -> { });
     }
 }

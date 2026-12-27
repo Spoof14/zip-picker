@@ -4,18 +4,23 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /** Answers requests from the page in assets/index.html. Shared by the Android and desktop apps. */
 class Api {
     private final Picker picker;
-    /** Where files are saved, in words for the user. */
-    private final String folder;
+    /** Whether files can go anywhere, or only inside Downloads, as on Android. */
+    private final boolean anyFolder;
+    /** Tells whether mobile data is in use, or null where that doesn't apply. */
+    private final BooleanSupplier metered;
 
-    Api(Picker picker, String folder) {
+    Api(Picker picker, boolean anyFolder, BooleanSupplier metered) {
         this.picker = picker;
-        this.folder = folder;
+        this.anyFolder = anyFolder;
+        this.metered = metered;
     }
 
     /** Does what the page asked for, and returns the answer as JSON. */
@@ -35,11 +40,19 @@ class Api {
                 return describe();
             case "state":
                 return picker.entries() == null ? null : describe();
+            case "folder":
+                return new JSONObject().put("path", describe(folder(body.optString("folder"))))
+                        .put("any", anyFolder).put("wifi", metered != null);
             case "download":
                 JSONArray a = body.getJSONArray("ids");
                 List<Integer> ids = new ArrayList<>();
                 for (int i = 0; i < a.length(); i++) ids.add(a.getInt(i));
-                picker.start(ids, body.getInt("connections"));
+                Picker.Options o = new Picker.Options();
+                o.connections = body.getInt("connections");
+                o.folder = folder(body.optString("folder"));
+                o.flat = body.optBoolean("flat");
+                o.wifiOnly = metered != null && body.optBoolean("wifiOnly");
+                picker.start(ids, o, o.wifiOnly && metered.getAsBoolean());
                 return null;
             case "stop":
                 picker.stop();
@@ -51,20 +64,34 @@ class Api {
         }
     }
 
+    /** Turns what the user typed into a folder. Plain names are inside Downloads. */
+    private File folder(String typed) throws PickerException {
+        String name = typed.trim();
+        if (name.isEmpty()) return picker.root;
+        if (anyFolder && new File(name).isAbsolute()) return new File(name);
+        return Picker.safePath(picker.root.getParentFile(), name.replace('\\', '/'));
+    }
+
+    private String describe(File folder) {
+        File downloads = picker.root.getParentFile();
+        return anyFolder ? folder.getPath()
+                : downloads.getName() + folder.getPath().substring(downloads.getPath().length());
+    }
+
     private JSONObject describe() throws JSONException {
         JSONArray files = new JSONArray();
         for (ZipIndex.Entry e : picker.entries()) {
             files.put(new JSONObject().put("name", e.name).put("size", e.size)
                     .put("packed", e.packed).put("ok", e.supported()));
         }
-        return new JSONObject().put("folder", folder).put("size", picker.zipSize())
+        return new JSONObject().put("size", picker.zipSize())
                 .put("files", files);
     }
 
     private JSONObject status() throws JSONException {
         Picker.Job j = picker.job();
         if (j == null) return null;
-        return new JSONObject().put("running", j.running).put("stop", j.stop)
+        return new JSONObject().put("running", j.running).put("stop", j.stop).put("paused", j.paused)
                 .put("active", new JSONArray(j.active)).put("bytes", j.bytes.get())
                 .put("received", j.received.get()).put("total", j.total)
                 .put("files", j.files).put("done", j.done.get()).put("skipped", j.skipped)

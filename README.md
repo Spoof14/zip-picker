@@ -14,6 +14,8 @@ Several files, and several parts of large files, download at once. Downloads con
 
 Unfinished files end in `.part`. Keep them to continue later, or delete them if you don't want the file any more.
 
+Under **Settings** you can choose the folder, the number of connections, whether to keep the ZIP's folders, and (on Android) whether to wait for Wi-Fi. On Android the folder is always inside `Download`.
+
 ## Limits
 
 - The server must support partial downloads (HTTP range requests).
