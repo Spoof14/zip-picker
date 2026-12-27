@@ -14,7 +14,7 @@ class Remote {
     private static final Pattern RANGE = Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)");
     private static final int MAX_RETRIES = 8;
 
-    private final String url;
+    final String url;
     private volatile long size = -1;
 
     Remote(String url) throws IOException {

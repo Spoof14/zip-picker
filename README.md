@@ -18,7 +18,7 @@ Under **Settings** you can choose the folder, the number of connections, whether
 
 If the app is closed during a download, it offers to continue next time. On Android you can also share a link from your browser to Zip Picker.
 
-The app asks GitHub for the newest version when it starts, and can install it for you.
+The app asks GitHub for the newest version when it starts, and can install it for you. After an update it carries on with what you had open or were downloading.
 
 ## Limits
 

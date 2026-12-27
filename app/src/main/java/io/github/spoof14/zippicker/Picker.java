@@ -117,6 +117,14 @@ class Picker {
             lanes = n;
         }
 
+        /**
+         * Large files are fetched in pieces of this size, several at a time. With many connections
+         * they are smaller, so that all pieces in memory stay around 40 MB.
+         */
+        private synchronized int pieceSize() {
+            return Math.min(4 << 20, (40 << 20) / (lanes + 2));
+        }
+
         /** Where a file will be saved. */
         File target(ZipIndex.Entry e) throws PickerException {
             return safePath(root, flat ? shortName(e) : e.name);
@@ -136,9 +144,12 @@ class Picker {
         }
     }
 
-    static final int MAX_CONNECTIONS = 8;
-    /** Large files are fetched in pieces of this size, several at a time. */
-    static final int CHUNK = 4 << 20;
+    static final int MAX_CONNECTIONS = 32;
+
+    static {
+        // Otherwise only 5 connections are kept for reuse, and the rest reconnect for every piece.
+        System.setProperty("http.maxConnections", String.valueOf(MAX_CONNECTIONS));
+    }
 
     /** Limits how many pieces are in memory: those arriving, and two waiting to be saved. */
     private static class Pieces extends Semaphore {
@@ -167,6 +178,10 @@ class Picker {
 
     synchronized List<ZipIndex.Entry> entries() {
         return entries;
+    }
+
+    synchronized String url() {
+        return remote.url;
     }
 
     synchronized long zipSize() {
@@ -358,7 +373,7 @@ class Picker {
                 // The data follows a header of unknown length. For small files both are fetched in
                 // one request, with some room for the header; the rest is requested if that's short.
                 long left = entry.packed - saved;
-                boolean small = saved == 0 && left <= CHUNK;
+                boolean small = saved == 0 && left <= job.pieceSize();
                 long guess = small ? 30 + entry.nameLength + 64 + left : 30;
                 job.pieces.acquire();
                 request(entry.offset, (int) Math.min(guess, remote.size() - entry.offset));
@@ -385,7 +400,7 @@ class Picker {
                         } else if (!job.pieces.tryAcquire(0, TimeUnit.SECONDS)) {
                             break;
                         }
-                        int n = (int) Math.min(CHUNK, entry.packed - next);
+                        int n = (int) Math.min(job.pieceSize(), entry.packed - next);
                         request(entry.offset + header + next, n);
                         next += n;
                     }

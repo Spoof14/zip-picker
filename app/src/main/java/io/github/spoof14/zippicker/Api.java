@@ -130,10 +130,6 @@ class Api {
 
     /** Downloads the newest version, checks that it arrived intact, and starts installing it. */
     private void install() throws Exception {
-        Picker.Job j = picker.job();
-        if (j != null && j.running) {
-            throw new PickerException("Let the download finish, or stop it, before updating.");
-        }
         JSONObject release = newerRelease();
         if (release == null) throw new PickerException("You already have the newest version.");
         JSONArray assets = release.getJSONArray("assets");
@@ -182,7 +178,7 @@ class Api {
             files.put(new JSONObject().put("name", e.name).put("size", e.size)
                     .put("packed", e.packed).put("ok", e.supported()));
         }
-        return new JSONObject().put("size", picker.zipSize())
+        return new JSONObject().put("url", picker.url()).put("size", picker.zipSize())
                 .put("files", files);
     }
 

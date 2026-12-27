@@ -128,7 +128,7 @@ public class PickerTest {
                 ids.add(i);
             }
         }
-        for (int lanes : new int[]{1, 8}) {
+        for (int lanes : new int[]{1, 8, 32}) {
             Picker p = new Picker(new File(tmp.getRoot(), "lanes" + lanes));
             try (TestServer s = new TestServer(out.toByteArray())) {
                 p.open(s.url("/x.zip"));
