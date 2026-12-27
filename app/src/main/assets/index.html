@@ -52,7 +52,7 @@ function draw(){const out=[],q=$("q").value.trim().toLowerCase();let hidden=0;co
  if(q)files.forEach((f,i)=>{if(f.name.toLowerCase().includes(q))put(0,f.ok?[i]:[],f.name,f.size)});
  else(function walk(n,d){[...n.dirs].sort((a,b)=>a[0].localeCompare(b[0])).forEach(([k,v])=>{put(d,v.all,k,v.size,v);if(open_.has(v.path))walk(v,d+1)});
   n.files.forEach(i=>put(d,files[i].ok?[i]:[],files[i].name.split("/").pop(),files[i].size))})(root,0);
- $("tree").replaceChildren(...out);$("tree").hidden=!out.length;
+ $("tree").textContent="";$("tree").append(...out);$("tree").hidden=!out.length;
  $("more").hidden=!hidden&&!!out.length;$("more").textContent=out.length?hidden+" more not shown. Search to narrow the list.":"No files match.";foot()}
 function foot(){if(running)return;let s=0,p=0;sel.forEach(i=>{s+=files[i].size;p+=files[i].packed});$("dl").disabled=!sel.size;
  $("sum").textContent=doneText||(sel.size?`${sel.size} selected · ${fmt(p)} to download, ${fmt(s)} on disk`:"Choose files or folders")}

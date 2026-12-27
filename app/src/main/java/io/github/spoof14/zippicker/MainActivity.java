@@ -48,8 +48,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        web.destroy(); // First, so the page can't call a closed worker.
         worker.shutdown();
-        web.destroy();
         super.onDestroy();
     }
 
