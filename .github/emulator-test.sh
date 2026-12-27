@@ -23,10 +23,3 @@ if [ "$failed" -gt 0 ]; then
   adb logcat -d -b crash
   exit 1
 fi
-
-# Files saved by an earlier install belong to it. Shows how the app treats them after a reinstall.
-echo "After reinstalling:"
-adb uninstall io.github.spoof14.zippicker
-adb install -g app/build/outputs/apk/debug/app-debug.apk
-timeout 90 adb shell am instrument -w \
-  io.github.spoof14.zippicker.test/androidx.test.runner.AndroidJUnitRunner || true

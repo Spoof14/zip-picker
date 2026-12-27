@@ -16,7 +16,7 @@ Unfinished files end in `.part`. Keep them to continue later, or delete them if 
 
 - The server must support partial downloads (HTTP range requests).
 - RAR, 7z, password-protected ZIPs, and compression other than Deflate aren't supported.
-- Versions up to 1.0.4 were signed with temporary keys. Uninstall them once before installing a newer version. Your downloaded files stay.
+- Versions up to 1.0.3 were signed with temporary keys. Uninstall them once before installing a newer version. Your downloaded files stay.
 
 ## Development
 
