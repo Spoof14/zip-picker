@@ -1,16 +1,34 @@
 package io.github.spoof14.zippicker;
 
+import java.io.EOFException;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.CRC32;
-import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
+import java.util.zip.InflaterInputStream;
+import java.util.zip.ZipException;
 
 /** The opened ZIP and the current download. Has no Android code, so it runs in plain unit tests. */
 class Picker {
@@ -21,14 +39,19 @@ class Picker {
         int files, skipped;
         long total;
         volatile boolean running = true, stop;
-        volatile String current = "";
-        volatile int done;
-        volatile long bytes;
+        final Set<String> active = ConcurrentHashMap.newKeySet();
+        final AtomicInteger done = new AtomicInteger();
+        /** Progress towards total, and the part of it that came over the network this time. */
+        final AtomicLong bytes = new AtomicLong(), received = new AtomicLong();
 
         double seconds() {
             return (System.nanoTime() - began) / 1e9;
         }
     }
+
+    static final int MAX_CONNECTIONS = 8;
+    /** Large files are fetched in pieces of this size, several at a time. */
+    static final int CHUNK = 4 << 20;
 
     final File root;
     private Remote remote;
@@ -68,9 +91,12 @@ class Picker {
         }
     }
 
-    synchronized void start(List<Integer> ids) throws IOException {
+    synchronized void start(List<Integer> ids, int connections) throws IOException {
         requireIdle();
+        int lanes = Math.max(1, Math.min(connections, MAX_CONNECTIONS));
         List<ZipIndex.Entry> todo = new ArrayList<>();
+        List<Long> temporary = new ArrayList<>();
+        Set<String> paths = new HashSet<>();
         long need = 0;
         Job j = new Job();
         for (int id : ids) {
@@ -78,18 +104,24 @@ class Picker {
             j.files++;
             if (have(e)) {
                 j.skipped++;
+            } else if (!paths.add(safePath(root, e.name).getPath().toLowerCase(Locale.ROOT))) {
+                j.errors.add(shortName(e) + ": Another chosen file has the same name.");
             } else {
                 todo.add(e);
-                need += e.size;
+                need += e.size - partFile(e).length();
+                if (e.method != 0) temporary.add(e.packed);
                 j.total += e.packed;
             }
         }
         if (j.files == 0) throw new PickerException("Choose at least one file.");
-        j.done = j.skipped;
+        j.done.set(j.skipped);
         if (!root.isDirectory() && !root.mkdirs()) {
             throw new PickerException("Can't create the folder " + root + ". Check that Zip Picker "
                     + "is allowed to use storage.");
         }
+        // Compressed files need room for both forms while they are unpacked.
+        temporary.sort(Collections.reverseOrder());
+        for (long t : temporary.subList(0, Math.min(lanes, temporary.size()))) need += t;
         long free = root.getUsableSpace();
         if (need > free) {
             throw new PickerException(String.format(Locale.US, "Not enough space: these files need "
@@ -97,7 +129,7 @@ class Picker {
         }
         job = j;
         Remote r = remote;
-        new Thread(() -> run(j, r, todo), "download").start();
+        new Thread(() -> run(j, r, todo, lanes), "download").start();
     }
 
     void stop() {
@@ -114,85 +146,221 @@ class Picker {
         }
     }
 
-    private void run(Job j, Remote r, List<ZipIndex.Entry> todo) {
+    private static String shortName(ZipIndex.Entry e) {
+        return e.name.substring(e.name.lastIndexOf('/') + 1);
+    }
+
+    /**
+     * Holds a file's data as it is in the ZIP until all of it has arrived, so that a later download
+     * can continue it. The checksum in the name keeps different files with one name apart.
+     */
+    private File partFile(ZipIndex.Entry e) throws PickerException {
+        return new File(String.format(Locale.ROOT, "%s.%08x.part", safePath(root, e.name), e.crc));
+    }
+
+    /** Downloads up to {@code lanes} files at once, over at most {@code lanes} connections. */
+    private void run(Job j, Remote r, List<ZipIndex.Entry> todo, int lanes) {
+        ExecutorService files = Executors.newFixedThreadPool(lanes);
+        ExecutorService network = Executors.newFixedThreadPool(lanes);
+        // Limits how many pieces are in memory: those arriving, and two waiting to be saved.
+        Semaphore pieces = new Semaphore(lanes + 2, true);
         try {
             for (ZipIndex.Entry e : todo) {
-                if (j.stop) break;
-                j.current = e.name;
-                long before = j.bytes;
-                try {
-                    if (fetch(j, r, e)) j.done++;
-                } catch (IOException | RuntimeException ex) {
-                    String name = e.name.substring(e.name.lastIndexOf('/') + 1);
-                    j.errors.add(name + ": " + ex.getMessage());
-                    j.bytes = before + e.packed;
-                }
+                files.execute(() -> {
+                    if (j.stop) return;
+                    j.active.add(e.name);
+                    try {
+                        if (new FileDownload(j, r, e, network, pieces).run()) j.done.incrementAndGet();
+                    } catch (LinkException ex) {
+                        synchronized (j) {
+                            if (!j.stop) j.errors.add(ex.getMessage());
+                            j.stop = true;
+                        }
+                    } catch (IOException | RuntimeException ex) {
+                        j.errors.add(shortName(e) + ": " + ex.getMessage());
+                    } finally {
+                        j.active.remove(e.name);
+                    }
+                });
             }
+            files.shutdown();
+            files.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+        } catch (InterruptedException ex) {
+            j.stop = true;
         } finally {
+            network.shutdown();
             j.running = false;
         }
     }
 
-    /** Saves one file. Returns false if the user stopped it. */
-    private boolean fetch(Job j, Remote r, ZipIndex.Entry e) throws IOException {
-        if (!e.supported()) {
-            throw new PickerException("Its password or compression type isn't supported.");
-        }
-        byte[] head = r.read(e.offset, 30);
-        if (head[0] != 'P' || head[1] != 'K' || head[2] != 3 || head[3] != 4) {
-            throw new PickerException("The ZIP is damaged at this file.");
-        }
-        long data = e.offset + 30 + ZipIndex.u16(ZipIndex.wrap(head), 26)
-                + ZipIndex.u16(ZipIndex.wrap(head), 28);
-        File dest = safePath(root, e.name);
-        File dir = dest.getParentFile();
-        if (!dir.isDirectory() && !dir.mkdirs()) {
-            throw new PickerException("Can't create its folder.");
-        }
-        File part = new File(dir, dest.getName() + ".part");
-        Inflater inflater = e.method == 8 ? new Inflater(true) : null;
-        try {
-            CRC32 crc = new CRC32();
-            long[] size = {0};
-            byte[] buf = new byte[64 * 1024];
-            try (OutputStream file = new FileOutputStream(part)) {
-                Remote.Sink save = (bytes, n) -> {
-                    size[0] += n;
-                    if (size[0] > e.size) throw new PickerException("The ZIP is damaged at this file.");
-                    crc.update(bytes, 0, n);
-                    file.write(bytes, 0, n);
-                };
-                r.stream(data, e.packed, () -> j.stop, (bytes, n) -> {
-                    if (inflater == null) {
-                        save.accept(bytes, n);
-                    } else {
-                        inflate(inflater, bytes, n, buf, save);
-                    }
-                    j.bytes += n;
-                });
-            }
-            if (j.stop) return false;
-            if (size[0] != e.size || crc.getValue() != e.crc) {
-                throw new PickerException("It arrived damaged (checksum mismatch). Try it again.");
-            }
-            if (!part.renameTo(dest)) {
-                throw new PickerException("Can't save it. A file with this name may already exist.");
-            }
-            return true;
-        } finally {
-            if (inflater != null) inflater.end();
-            part.delete();
-        }
-    }
+    private class FileDownload {
+        final Job job;
+        final Remote remote;
+        final ZipIndex.Entry entry;
+        final ExecutorService network;
+        final Semaphore pieces;
+        final File dest, part;
+        final Deque<Future<byte[]>> pending = new ArrayDeque<>();
+        final AtomicLong counted = new AtomicLong();
+        volatile boolean failed;
 
-    private static void inflate(Inflater inf, byte[] in, int n, byte[] buf, Remote.Sink out)
-            throws IOException {
-        inf.setInput(in, 0, n);
-        try {
-            int got;
-            while ((got = inf.inflate(buf)) > 0) out.accept(buf, got);
-        } catch (DataFormatException ex) {
-            throw new PickerException("The ZIP is damaged at this file.");
+        FileDownload(Job job, Remote remote, ZipIndex.Entry entry, ExecutorService network,
+                     Semaphore pieces) throws PickerException {
+            this.job = job;
+            this.remote = remote;
+            this.entry = entry;
+            this.network = network;
+            this.pieces = pieces;
+            dest = safePath(root, entry.name);
+            part = partFile(entry);
+        }
+
+        /** Saves the file. Returns false if the user stopped it. */
+        boolean run() throws IOException {
+            if (!entry.supported()) {
+                throw new PickerException("Its password or compression type isn't supported.");
+            }
+            File dir = dest.getParentFile();
+            if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
+                throw new PickerException("Can't create its folder.");
+            }
+            boolean finished = false;
+            try {
+                finished = download() && unpack();
+                return finished;
+            } catch (InterruptedException e) {
+                return false;
+            } finally {
+                if (!job.stop || finished) job.bytes.addAndGet(entry.packed - counted.get());
+            }
+        }
+
+        private void count(long n) {
+            counted.addAndGet(n);
+            job.bytes.addAndGet(n);
+        }
+
+        /** Asks for a piece. The caller must already hold a permit, which take() gives back. */
+        private void request(long start, int length) {
+            pending.add(network.submit(() -> remote.fetch(start, length, () -> job.stop || failed,
+                    n -> {
+                        job.received.addAndGet(n);
+                        count(n);
+                    })));
+        }
+
+        /** Waits for the oldest piece. Returns null if the user stopped. */
+        private byte[] take() throws IOException, InterruptedException {
+            try {
+                return pending.element().get();
+            } catch (ExecutionException e) {
+                if (e.getCause() instanceof IOException) throw (IOException) e.getCause();
+                throw new PickerException("Something went wrong: " + e.getCause());
+            }
+        }
+
+        private void release() {
+            pending.remove();
+            pieces.release();
+        }
+
+        /** Fills the part file, continuing from what an earlier try saved. */
+        private boolean download() throws IOException, InterruptedException {
+            if (part.length() > entry.packed) part.delete();
+            long saved = part.length();
+            count(saved);
+            if (saved == entry.packed && part.exists()) return true;
+            try (OutputStream out = new FileOutputStream(part, true)) {
+                // The data follows a header of unknown length. For small files both are fetched in
+                // one request, with some room for the header; the rest is requested if that's short.
+                long left = entry.packed - saved;
+                boolean small = saved == 0 && left <= CHUNK;
+                long guess = small ? 30 + entry.nameLength + 64 + left : 30;
+                pieces.acquire();
+                request(entry.offset, (int) Math.min(guess, remote.size() - entry.offset));
+                byte[] first = take();
+                if (first == null) return false;
+                if (first.length < 30 || ZipIndex.wrap(first).getInt(0) != 0x04034b50) {
+                    throw new PickerException("The ZIP is damaged at this file.");
+                }
+                int header = 30 + ZipIndex.u16(ZipIndex.wrap(first), 26)
+                        + ZipIndex.u16(ZipIndex.wrap(first), 28);
+                if (small && first.length > header) {
+                    int n = (int) Math.min(left, first.length - header);
+                    out.write(first, header, n);
+                    saved += n;
+                }
+                release();
+
+                long next = saved;
+                while (saved < entry.packed) {
+                    // Request ahead while there's room, but never wait with a piece to save.
+                    while (next < entry.packed) {
+                        if (pending.isEmpty()) {
+                            pieces.acquire();
+                        } else if (!pieces.tryAcquire(0, TimeUnit.SECONDS)) {
+                            break;
+                        }
+                        int n = (int) Math.min(CHUNK, entry.packed - next);
+                        request(entry.offset + header + next, n);
+                        next += n;
+                    }
+                    byte[] data = take();
+                    if (data == null) return false;
+                    out.write(data);
+                    saved += data.length;
+                    release();
+                }
+                return true;
+            } finally {
+                failed = true; // Ends requests that are still running after an error.
+                while (!pending.isEmpty()) {
+                    try {
+                        take();
+                    } catch (IOException ignored) {
+                        // The first error is the one that gets reported.
+                    }
+                    release();
+                }
+            }
+        }
+
+        /** Checks the part file and turns it into the real file. */
+        private boolean unpack() throws IOException {
+            boolean stored = entry.method == 0;
+            File temp = new File(part.getPath().replaceAll("part$", "tmp"));
+            CRC32 crc = new CRC32();
+            long size = 0;
+            Inflater inflater = new Inflater(true);
+            try {
+                try (InputStream raw = new FileInputStream(part);
+                     InputStream in = stored ? raw : new InflaterInputStream(raw, inflater, 1 << 16);
+                     OutputStream out = stored ? null : new FileOutputStream(temp)) {
+                    byte[] buf = new byte[1 << 16];
+                    int n;
+                    while (size <= entry.size && (n = in.read(buf)) > 0) {
+                        if (job.stop) return false;
+                        crc.update(buf, 0, n);
+                        size += n;
+                        if (out != null) out.write(buf, 0, n);
+                    }
+                } catch (ZipException | EOFException e) {
+                    size = -1;
+                }
+                if (size != entry.size || crc.getValue() != entry.crc) {
+                    part.delete();
+                    throw new PickerException("It arrived damaged (checksum mismatch). Try it again.");
+                }
+                if (!(stored ? part : temp).renameTo(dest)) {
+                    throw new PickerException(
+                            "Can't save it. A file with this name may already exist.");
+                }
+                part.delete();
+                return true;
+            } finally {
+                inflater.end();
+                temp.delete();
+            }
         }
     }
 

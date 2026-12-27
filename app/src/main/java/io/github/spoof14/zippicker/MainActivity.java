@@ -35,6 +35,7 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         web = new WebView(this);
         web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setDomStorageEnabled(true); // Remembers the connections setting.
         web.addJavascriptInterface(new Bridge(), "Native");
         setContentView(web);
         web.loadUrl("file:///android_asset/index.html");
@@ -85,7 +86,7 @@ public class MainActivity extends Activity {
                 JSONArray a = body.getJSONArray("ids");
                 List<Integer> ids = new ArrayList<>();
                 for (int i = 0; i < a.length(); i++) ids.add(a.getInt(i));
-                PICKER.start(ids);
+                PICKER.start(ids, body.getInt("connections"));
                 startForegroundService(new Intent(this, DownloadService.class));
                 return null;
             case "stop":
@@ -111,8 +112,9 @@ public class MainActivity extends Activity {
         Picker.Job j = PICKER.job();
         if (j == null) return null;
         return new JSONObject().put("running", j.running).put("stop", j.stop)
-                .put("current", j.current).put("bytes", j.bytes).put("total", j.total)
-                .put("files", j.files).put("done", j.done).put("skipped", j.skipped)
+                .put("active", new JSONArray(j.active)).put("bytes", j.bytes.get())
+                .put("received", j.received.get()).put("total", j.total)
+                .put("files", j.files).put("done", j.done.get()).put("skipped", j.skipped)
                 .put("errors", new JSONArray(j.errors)).put("elapsed", j.seconds());
     }
 }

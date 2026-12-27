@@ -11,6 +11,7 @@ button{height:48px;padding:0 20px;font:inherit;font-weight:600;border:0;border-r
 button:disabled{opacity:.45}button.alt{background:none;color:var(--ink);border:1px solid var(--line)}
 :focus-visible{outline:3px solid var(--acc);outline-offset:2px}
 #msg{color:var(--bad);margin:12px 0}#info,.note{color:var(--dim);margin:14px 0 10px;font-size:14px;overflow-wrap:anywhere}
+select{height:44px;padding:0 10px;margin:0 6px;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px}
 #tree{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-top:10px;overflow:hidden}
 .row{display:flex;align-items:center;min-height:48px;border-bottom:1px solid var(--line);padding-right:14px}
 .row label{display:flex;padding:12px}.row input{width:22px;height:22px;accent-color:var(--acc);margin:0}
@@ -23,7 +24,7 @@ progress{width:100%;height:8px;accent-color:var(--acc);margin-bottom:8px}
 </style></head><body><main><h1>Zip Picker</h1>
 <form id="f"><input id="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Direct link to a ZIP file" placeholder="Paste a direct link to a ZIP file"><button id="go">Open</button></form>
 <p id="msg" role="alert" hidden></p>
-<section id="list" hidden><p id="info"></p><input id="q" type="search" aria-label="Search files" placeholder="Search files"><div id="tree"></div><p id="more" class="note" hidden></p></section></main>
+<section id="list" hidden><p id="info"></p><p class="note"><label>Connections at once <select id="n"><option>1<option>2<option selected>4<option>8</select></label> Use fewer if downloads fail.</p><input id="q" type="search" aria-label="Search files" placeholder="Search files"><div id="tree"></div><p id="more" class="note" hidden></p></section></main>
 <footer id="foot" hidden><div><progress id="p" max="1" value="0" aria-label="Download progress" hidden></progress><div id="errs"></div>
 <div class="bar"><span id="sum"></span><button id="dl">Download</button><button id="stop" class="alt" hidden>Stop</button></div></div></footer>
 <script>
@@ -63,12 +64,13 @@ $("f").onsubmit=async e=>{e.preventDefault();say();$("go").disabled=true;$("go")
  try{const d=await api("open",{url:$("url").value});show(d)}
  catch(x){say(x.message)}$("go").disabled=running;$("go").textContent="Open"};
 $("q").oninput=draw;
-$("dl").onclick=async()=>{say();$("errs").textContent="";try{await api("download",{ids:[...sel]});setRun(true);draw();poll()}catch(x){say(x.message);scrollTo(0,0)}};
+$("n").value=localStorage.connections||4;$("n").onchange=()=>localStorage.connections=$("n").value;
+$("dl").onclick=async()=>{say();$("errs").textContent="";try{await api("download",{ids:[...sel],connections:+$("n").value});setRun(true);draw();poll()}catch(x){say(x.message);scrollTo(0,0)}};
 $("stop").onclick=()=>api("stop").catch(x=>say(x.message));
 async function poll(){clearTimeout(timer);let j;try{j=await api("status")}catch(x){say(x.message);timer=setTimeout(poll,3000);return}
  if(!j)return;say();$("foot").hidden=false;$("p").value=j.total?j.bytes/j.total:0;
  $("errs").textContent=j.errors.map(e=>e.name.split("/").pop()+": "+e.error).join("\n");$("errs").style.whiteSpace="pre-line";
- if(j.running){setRun(true);$("sum").textContent=`${j.done} of ${j.files} done · ${fmt(j.bytes)} of ${fmt(j.total)} · ${fmt(Math.round(j.bytes/Math.max(j.elapsed,1)))}/s · ${j.current.split("/").pop()}`;timer=setTimeout(poll,700)}
- else{setRun(false);doneText=(j.stop?"Stopped. ":j.errors.length?"Finished with problems. ":"Finished. ")+`${j.done} of ${j.files} files saved`+(j.skipped?` (${j.skipped} already there)`:"");files.length?draw():($("sum").textContent=doneText,$("dl").disabled=true)}}
+ if(j.running){setRun(true);$("sum").textContent=`${j.done} of ${j.files} done · ${fmt(j.bytes)} of ${fmt(j.total)} · ${fmt(Math.round(j.received/Math.max(j.elapsed,1)))}/s · ${j.active.length==1?j.active[0].split("/").pop():j.active.length+" files at once"}`;timer=setTimeout(poll,700)}
+ else{setRun(false);doneText=(j.stop?"Stopped. Download again to continue. ":j.errors.length?"Finished with problems. ":"Finished. ")+`${j.done} of ${j.files} files saved`+(j.skipped?` (${j.skipped} already there)`:"");files.length?draw():($("sum").textContent=doneText,$("dl").disabled=true)}}
 api("state").then(d=>{if(d){show(d);poll()}});
 </script></body></html>

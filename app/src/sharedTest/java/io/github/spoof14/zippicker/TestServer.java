@@ -10,12 +10,13 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /** Serves one ZIP in ranges, and cuts long responses short to imitate a bad connection. */
 class TestServer implements AutoCloseable {
-    private static final int CUT = 300_000;
     static final byte[] RAW = new byte[700_000];
     static final byte[] TEXT = "hello world\n".repeat(200_000).getBytes(StandardCharsets.UTF_8);
 
@@ -25,15 +26,21 @@ class TestServer implements AutoCloseable {
 
     private final ServerSocket socket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
     private final byte[] zip;
+    /** Responses are cut to this many bytes, and slowed down to one 64 KB block per delay. */
+    volatile int cut = 300_000, delay;
+    volatile boolean gone;
+    final AtomicLong sent = new AtomicLong();
+    final AtomicInteger open = new AtomicInteger(), mostOpen = new AtomicInteger();
 
     TestServer(byte[] zip) throws IOException {
         this.zip = zip;
         Thread t = new Thread(() -> {
             while (!socket.isClosed()) {
-                try (Socket s = socket.accept()) {
-                    answer(s);
+                try {
+                    Socket s = socket.accept();
+                    new Thread(() -> serve(s)).start();
                 } catch (IOException ignored) {
-                    // The client went away, or the test ended.
+                    // The test ended.
                 }
             }
         });
@@ -53,7 +60,7 @@ class TestServer implements AutoCloseable {
         return out.toByteArray();
     }
 
-    private static void add(ZipOutputStream z, String name, byte[] data) throws IOException {
+    static void add(ZipOutputStream z, String name, byte[] data) throws IOException {
         z.putNextEntry(new ZipEntry(name));
         z.write(data);
         z.closeEntry();
@@ -63,15 +70,28 @@ class TestServer implements AutoCloseable {
         return "http://127.0.0.1:" + socket.getLocalPort() + path;
     }
 
-    private void answer(Socket s) throws IOException {
+    private void serve(Socket socket) {
+        mostOpen.accumulateAndGet(open.incrementAndGet(), Math::max);
+        try (Socket s = socket) {
+            answer(s);
+        } catch (IOException | InterruptedException ignored) {
+            // The client went away.
+        } finally {
+            open.decrementAndGet();
+        }
+    }
+
+    private void answer(Socket s) throws IOException, InterruptedException {
         BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
-        String path = in.readLine().split(" ")[1], range = "", line;
+        String request = in.readLine();
+        if (request == null) return; // Connected without asking for anything.
+        String path = request.split(" ")[1], range = "", line;
         while ((line = in.readLine()) != null && !line.isEmpty()) {
             if (line.toLowerCase().startsWith("range: bytes=")) range = line.substring(13);
         }
         OutputStream out = s.getOutputStream();
         String end = "Connection: close\r\n\r\n";
-        if (path.equals("/gone")) {
+        if (gone || path.equals("/gone")) {
             write(out, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n" + end);
         } else if (path.equals("/page")) {
             write(out, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\n" + end);
@@ -84,7 +104,12 @@ class TestServer implements AutoCloseable {
             int from = Integer.parseInt(r[0]), to = Integer.parseInt(r[1]), n = to - from + 1;
             write(out, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes " + from + "-" + to + "/"
                     + zip.length + "\r\nContent-Length: " + n + "\r\n" + end);
-            out.write(zip, from, Math.min(n, CUT));
+            for (int at = 0, stop = Math.min(n, cut); at < stop; at += 65_536) {
+                int block = Math.min(65_536, stop - at);
+                out.write(zip, from + at, block);
+                sent.addAndGet(block);
+                if (delay > 0) Thread.sleep(delay);
+            }
         }
         out.flush();
     }

@@ -10,12 +10,18 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
+import java.util.zip.CRC32;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 public class PickerTest {
     @Rule
@@ -37,16 +43,16 @@ public class PickerTest {
         try (TestServer s = new TestServer(TestServer.sampleZip())) {
             p.open(s.url("/moved"));
             assertEquals("blåbær.txt", p.entries().get(4).name);
-            p.start(List.of(0, 1, 2, 3));
+            p.start(List.of(0, 1, 2, 3), 4);
             Picker.Job j = finish(p);
             assertEquals(List.of(), j.errors);
-            assertEquals(4, j.done);
-            assertEquals(j.total, j.bytes);
+            assertEquals(4, j.done.get());
+            assertEquals(j.total, j.bytes.get());
 
-            p.start(List.of(0, 4));
+            p.start(List.of(0, 4), 4);
             j = finish(p);
             assertEquals(1, j.skipped);
-            assertEquals(2, j.done);
+            assertEquals(2, j.done.get());
         }
         assertArrayEquals(TestServer.RAW, bytes(p.root, "photos/raw.bin"));
         assertArrayEquals(TestServer.TEXT, bytes(p.root, "photos/notes.txt"));
@@ -55,17 +61,93 @@ public class PickerTest {
         assertEquals("no leftovers", 2, new File(p.root, "photos").list().length);
     }
 
+    /** The same data twice: once stored as it is, once deflated. */
+    private static byte[] bigZip(byte[] data) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (ZipOutputStream z = new ZipOutputStream(out)) {
+            CRC32 crc = new CRC32();
+            crc.update(data);
+            ZipEntry stored = new ZipEntry("stored.bin");
+            stored.setMethod(ZipEntry.STORED);
+            stored.setSize(data.length);
+            stored.setCrc(crc.getValue());
+            z.putNextEntry(stored);
+            z.write(data);
+            z.closeEntry();
+            TestServer.add(z, "deflated.bin", data);
+        }
+        return out.toByteArray();
+    }
+
     @Test
-    public void stopKeepsNoPartialFile() throws Exception {
+    public void continuesStoppedFiles() throws Exception {
+        byte[] data = new byte[32_000_000];
+        new Random(2).nextBytes(data);
+        byte[] zip = bigZip(data);
+        Picker p = new Picker(tmp.getRoot());
+        try (TestServer s = new TestServer(zip)) {
+            s.cut = 3_000_000;
+            s.delay = 5;
+            p.open(s.url("/x.zip"));
+            for (int id = 0; id < 2; id++) {
+                s.sent.set(0);
+                p.start(List.of(id), 2);
+                while (p.job().bytes.get() < 24_000_000) Thread.sleep(5);
+                p.stop();
+                assertEquals(0, finish(p).done.get());
+                long before = s.sent.get();
+                p.start(List.of(id), 2);
+                Picker.Job j = finish(p);
+                assertEquals(List.of(), j.errors);
+                assertEquals(1, j.done.get());
+                assertEquals(j.total, j.bytes.get());
+                long again = s.sent.get() - before;
+                // At most 4 pieces of 4 MB are lost by stopping, so at least 7 MB was kept.
+                assertTrue("sent again: " + again, again < 25_000_000);
+            }
+            assertTrue("connections: " + s.mostOpen, s.mostOpen.get() >= 2);
+        }
+        assertArrayEquals(data, bytes(p.root, "stored.bin"));
+        assertArrayEquals(data, bytes(p.root, "deflated.bin"));
+        assertEquals("no leftovers", 2, p.root.list().length);
+    }
+
+    @Test
+    public void downloadsManyFilesAtOnce() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        List<Integer> ids = new ArrayList<>();
+        try (ZipOutputStream z = new ZipOutputStream(out)) {
+            for (int i = 0; i < 300; i++) {
+                TestServer.add(z, "d" + i % 7 + "/" + i, ("file " + i).getBytes());
+                ids.add(i);
+            }
+        }
+        for (int lanes : new int[]{1, 8}) {
+            Picker p = new Picker(new File(tmp.getRoot(), "lanes" + lanes));
+            try (TestServer s = new TestServer(out.toByteArray())) {
+                p.open(s.url("/x.zip"));
+                p.start(ids, lanes);
+                assertEquals(List.of(), finish(p).errors);
+                assertEquals(300, p.job().done.get());
+                assertTrue("connections: " + s.mostOpen, s.mostOpen.get() <= lanes + 1);
+            }
+            for (int i : ids) {
+                assertEquals("file " + i, new String(bytes(p.root, "d" + i % 7 + "/" + i)));
+            }
+        }
+    }
+
+    @Test
+    public void expiredLinkStopsWithOneError() throws Exception {
         Picker p = new Picker(tmp.getRoot());
         try (TestServer s = new TestServer(TestServer.sampleZip())) {
             p.open(s.url("/x.zip"));
-            p.start(List.of(0));
-            while (p.job().bytes == 0) Thread.sleep(5);
-            p.stop();
-            assertEquals(0, finish(p).done);
+            s.gone = true;
+            p.start(List.of(0, 1, 2, 4), 4);
+            Picker.Job j = finish(p);
+            assertEquals(1, j.errors.size());
+            assertTrue(j.errors.get(0), j.errors.get(0).contains("expired"));
         }
-        assertEquals(0, new File(tmp.getRoot(), "photos").list().length);
     }
 
     @Test
@@ -75,7 +157,7 @@ public class PickerTest {
         Picker p = new Picker(tmp.getRoot());
         try (TestServer s = new TestServer(zip)) {
             p.open(s.url("/x.zip"));
-            p.start(List.of(0));
+            p.start(List.of(0), 4);
             assertEquals(1, finish(p).errors.size());
         }
         assertFalse(new File(tmp.getRoot(), "photos/raw.bin").exists());
@@ -99,7 +181,7 @@ public class PickerTest {
     @Test
     public void readsZip64() throws Exception {
         byte[] data = {'h', 'i'};
-        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        CRC32 crc = new CRC32();
         crc.update(data);
         ByteBuffer b = ByteBuffer.allocate(1000).order(ByteOrder.LITTLE_ENDIAN);
         int junk = 7;
@@ -122,7 +204,7 @@ public class PickerTest {
         Picker p = new Picker(tmp.getRoot());
         try (TestServer s = new TestServer(zip)) {
             p.open(s.url("/x.zip"));
-            p.start(List.of(0));
+            p.start(List.of(0), 4);
             assertEquals(List.of(), finish(p).errors);
         }
         assertArrayEquals(data, bytes(tmp.getRoot(), "a"));

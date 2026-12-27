@@ -14,7 +14,7 @@ import java.util.List;
 class ZipIndex {
     static class Entry {
         String name;
-        int method;
+        int method, nameLength;
         boolean encrypted;
         long crc, packed, size, offset;
 
@@ -77,6 +77,7 @@ class ZipIndex {
             e.size = u32(b, p + 24);
             e.offset = u32(b, p + 42);
             int nameLen = u16(b, p + 28), extraLen = u16(b, p + 30), commentLen = u16(b, p + 32);
+            e.nameLength = nameLen;
             byte[] name = new byte[nameLen];
             b.position(p + 46);
             b.get(name);

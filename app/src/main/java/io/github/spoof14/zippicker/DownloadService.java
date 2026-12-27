@@ -52,8 +52,8 @@ public class DownloadService extends Service {
             handler.postDelayed(() -> tick(startId), 1000);
             return;
         }
-        if (j != null && !j.stop) {
-            String text = j.done + " of " + j.files + " files saved to Download/ZipPicker";
+        if (j != null && (!j.stop || !j.errors.isEmpty())) {
+            String text = j.done.get() + " of " + j.files + " files saved to Download/ZipPicker";
             notifications.notify(FINISHED, base(
                     j.errors.isEmpty() ? "Download finished" : "Download finished with problems",
                     text).setAutoCancel(true).build());
@@ -63,8 +63,8 @@ public class DownloadService extends Service {
 
     private Notification progress() {
         Picker.Job j = MainActivity.PICKER.job();
-        int percent = j == null || j.total == 0 ? 0 : (int) (j.bytes * 100 / j.total);
-        String text = j == null ? "" : j.done + " of " + j.files + " files, " + percent + "%";
+        int percent = j == null || j.total == 0 ? 0 : (int) (j.bytes.get() * 100 / j.total);
+        String text = j == null ? "" : j.done.get() + " of " + j.files + " files, " + percent + "%";
         return base("Downloading", text).setOngoing(true).setOnlyAlertOnce(true)
                 .setProgress(100, percent, false).build();
     }

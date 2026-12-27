@@ -8,7 +8,9 @@ An Android app that downloads only the files you want from a ZIP on the web, wit
 2. Tick files or folders, then tap **Download**.
 3. Find them in `Download/ZipPicker`.
 
-Downloads continue in the background and reconnect after network trouble. Each file is checked against the ZIP's checksum. Files you already have are skipped.
+Several files, and several parts of large files, download at once. Downloads continue in the background, reconnect after network trouble, and pick up where they left off if you stop them. Each file is checked against the ZIP's checksum. Files you already have are skipped.
+
+Unfinished files end in `.part`. Keep them to continue later, or delete them if you don't want the file any more.
 
 ## Limits
 

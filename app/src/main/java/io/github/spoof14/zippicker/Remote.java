@@ -1,32 +1,21 @@
 package io.github.spoof14.zippicker;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** A file on a web server, read in byte ranges. */
 class Remote {
-    interface Sink {
-        void accept(byte[] data, int length) throws IOException;
-    }
-
-    /** A failure while saving to the device, which reconnecting won't fix. */
-    private static class SinkException extends RuntimeException {
-        SinkException(IOException cause) {
-            super(cause);
-        }
-    }
-
     private static final Pattern RANGE = Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)");
-    private static final int MAX_RETRIES = 6;
+    private static final int MAX_RETRIES = 8;
 
     private final String url;
-    private long size = -1;
+    private volatile long size = -1;
 
     Remote(String url) throws IOException {
         if (!url.matches("(?i)https?://.+")) {
@@ -74,11 +63,11 @@ class Remote {
 
     private void check(HttpURLConnection c, int code, long start) throws IOException {
         if (code == 401 || code == 403 || code == 404 || code == 410) {
-            throw new PickerException("The server refused the link (HTTP " + code + "). It may have "
+            throw new LinkException("The server refused the link (HTTP " + code + "). It may have "
                     + "expired: get a fresh download link and open it again.");
         }
         if (code == 416) {
-            throw new PickerException("The file is empty or has changed on the server.");
+            throw new LinkException("The file is empty or has changed on the server.");
         }
         if (code >= 400) {
             throw new IOException("server error HTTP " + code);
@@ -94,48 +83,51 @@ class Remote {
         }
         long total = Long.parseLong(m.group(3));
         if (Long.parseLong(m.group(1)) != start || (size >= 0 && total != size)) {
-            throw new PickerException("The file changed on the server. Open the link again.");
+            throw new LinkException("The file changed on the server. Open the link again.");
         }
         size = total;
     }
 
     /**
-     * Sends exactly {@code length} bytes to the sink, reconnecting where a connection drops.
-     * Returns early only if {@code stopped} says so.
+     * Reads a whole range, reconnecting where a connection drops. Safe to call from several threads.
+     * Calls {@code received} with the size of each piece. Returns null if {@code stopped} says so.
      */
-    void stream(long start, long length, BooleanSupplier stopped, Sink sink) throws IOException {
-        long pos = start, end = start + length;
-        int fails = 0;
-        byte[] buf = new byte[64 * 1024];
-        while (pos < end && !stopped.getAsBoolean()) {
+    byte[] fetch(long start, int length, BooleanSupplier stopped, IntConsumer received)
+            throws IOException {
+        if (start < 0 || length < 0 || start + length > size) {
+            throw new PickerException("The ZIP is damaged.");
+        }
+        byte[] out = new byte[length];
+        int pos = 0, fails = 0;
+        while (pos < length) {
+            if (stopped.getAsBoolean()) return null;
             HttpURLConnection c = null;
             try {
-                c = open(pos, end - 1);
+                c = open(start + pos, start + length - 1);
                 InputStream in = c.getInputStream();
-                while (pos < end && !stopped.getAsBoolean()) {
-                    int n = in.read(buf, 0, (int) Math.min(buf.length, end - pos));
+                while (pos < length) {
+                    if (stopped.getAsBoolean()) return null;
+                    int n = in.read(out, pos, Math.min(64 * 1024, length - pos));
                     if (n < 0) throw new IOException("the connection was cut off");
-                    try {
-                        sink.accept(buf, n);
-                    } catch (IOException e) {
-                        throw new SinkException(e);
-                    }
                     pos += n;
                     fails = 0;
+                    received.accept(n);
                 }
-            } catch (SinkException e) {
-                throw (IOException) e.getCause();
+                in.close(); // Closed but not disconnected, so the next request can reuse it.
+                c = null;
             } catch (PickerException e) {
                 throw e;
             } catch (IOException e) {
+                if (pos == length) break;
                 if (++fails > MAX_RETRIES) {
                     throw new PickerException("The connection kept failing (" + e.getMessage() + ").");
                 }
-                pause(Math.min(1000L << fails, 30_000), stopped);
+                pause(Math.min(250L << fails, 30_000), stopped);
             } finally {
                 if (c != null) c.disconnect();
             }
         }
+        return out;
     }
 
     private static void pause(long millis, BooleanSupplier stopped) throws IOException {
@@ -151,11 +143,6 @@ class Remote {
     }
 
     byte[] read(long start, int length) throws IOException {
-        if (start < 0 || start + length > size) {
-            throw new PickerException("The ZIP is damaged.");
-        }
-        ByteArrayOutputStream out = new ByteArrayOutputStream(length);
-        stream(start, length, () -> false, (data, n) -> out.write(data, 0, n));
-        return out.toByteArray();
+        return fetch(start, length, () -> false, n -> { });
     }
 }
