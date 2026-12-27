@@ -1,0 +1,90 @@
+package io.github.spoof14.zippicker;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.net.wifi.WifiManager;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+
+/** Keeps the app awake and shows progress while files download in the background. */
+public class DownloadService extends Service {
+    private static final String CHANNEL = "downloads";
+    private static final int PROGRESS = 1, FINISHED = 2;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private NotificationManager notifications;
+    private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
+
+    @Override
+    @SuppressWarnings({"deprecation", "WakelockTimeout"}) // Released in onDestroy.
+    public void onCreate() {
+        notifications = getSystemService(NotificationManager.class);
+        notifications.createNotificationChannel(new NotificationChannel(
+                CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW));
+        wakeLock = getSystemService(PowerManager.class)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ZipPicker:download");
+        wakeLock.acquire();
+        wifiLock = getApplicationContext().getSystemService(WifiManager.class)
+                .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "ZipPicker:download");
+        wifiLock.acquire();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        startForeground(PROGRESS, progress());
+        notifications.cancel(FINISHED);
+        handler.removeCallbacksAndMessages(null);
+        tick(startId);
+        return START_NOT_STICKY;
+    }
+
+    private void tick(int startId) {
+        Picker.Job j = MainActivity.PICKER.job();
+        if (j != null && j.running) {
+            notifications.notify(PROGRESS, progress());
+            handler.postDelayed(() -> tick(startId), 1000);
+            return;
+        }
+        if (j != null && !j.stop) {
+            String text = j.done + " of " + j.files + " files saved to Download/ZipPicker";
+            notifications.notify(FINISHED, base(
+                    j.errors.isEmpty() ? "Download finished" : "Download finished with problems",
+                    text).setAutoCancel(true).build());
+        }
+        stopSelf(startId);
+    }
+
+    private Notification progress() {
+        Picker.Job j = MainActivity.PICKER.job();
+        int percent = j == null || j.total == 0 ? 0 : (int) (j.bytes * 100 / j.total);
+        String text = j == null ? "" : j.done + " of " + j.files + " files, " + percent + "%";
+        return base("Downloading", text).setOngoing(true).setOnlyAlertOnce(true)
+                .setProgress(100, percent, false).build();
+    }
+
+    private Notification.Builder base(String title, String text) {
+        PendingIntent open = PendingIntent.getActivity(this, 0,
+                new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_download)
+                .setContentTitle(title).setContentText(text).setContentIntent(open);
+    }
+
+    @Override
+    public void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        wifiLock.release();
+        wakeLock.release();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+}

@@ -1,0 +1,74 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Zip Picker</title><style>
+:root{--bg:#f5f6f4;--card:#fff;--ink:#1c2321;--dim:#5d6965;--line:#dce1de;--acc:#0b6b57;--on:#fff;--bad:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#131716;--card:#1c2220;--ink:#e8edeb;--dim:#9aa7a2;--line:#303836;--acc:#5fd0b3;--on:#06251d;--bad:#ff9a90}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;padding-bottom:150px}
+main{max-width:820px;margin:auto;padding:20px 16px}h1{font-size:22px;margin:0 0 14px}
+form{display:flex;gap:8px}input[type=text],input[type=search]{flex:1;width:100%;min-width:0;height:48px;padding:0 14px;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px}
+button{height:48px;padding:0 20px;font:inherit;font-weight:600;border:0;border-radius:10px;background:var(--acc);color:var(--on)}
+button:disabled{opacity:.45}button.alt{background:none;color:var(--ink);border:1px solid var(--line)}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+#msg{color:var(--bad);margin:12px 0}#info,.note{color:var(--dim);margin:14px 0 10px;font-size:14px;overflow-wrap:anywhere}
+#tree{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-top:10px;overflow:hidden}
+.row{display:flex;align-items:center;min-height:48px;border-bottom:1px solid var(--line);padding-right:14px}
+.row label{display:flex;padding:12px}.row input{width:22px;height:22px;accent-color:var(--acc);margin:0}
+.name{flex:1;min-width:0;overflow-wrap:anywhere;padding:8px 0;text-align:left;background:none;color:inherit;height:auto;min-height:48px;font-weight:400;border-radius:4px}
+.dir .name{font-weight:600}.size{color:var(--dim);font-size:14px;white-space:nowrap;padding-left:10px;font-variant-numeric:tabular-nums}
+footer{position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line);padding:12px 16px}
+footer>div{max-width:820px;margin:auto}.bar{display:flex;gap:10px;align-items:center}.bar span{flex:1;min-width:0;overflow-wrap:anywhere;font-size:14px}
+progress{width:100%;height:8px;accent-color:var(--acc);margin-bottom:8px}
+#errs{color:var(--bad);font-size:14px;max-height:110px;overflow:auto;overflow-wrap:anywhere}
+</style></head><body><main><h1>Zip Picker</h1>
+<form id="f"><input id="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Direct link to a ZIP file" placeholder="Paste a direct link to a ZIP file"><button id="go">Open</button></form>
+<p id="msg" role="alert" hidden></p>
+<section id="list" hidden><p id="info"></p><input id="q" type="search" aria-label="Search files" placeholder="Search files"><div id="tree"></div><p id="more" class="note" hidden></p></section></main>
+<footer id="foot" hidden><div><progress id="p" max="1" value="0" aria-label="Download progress" hidden></progress><div id="errs"></div>
+<div class="bar"><span id="sum"></span><button id="dl">Download</button><button id="stop" class="alt" hidden>Stop</button></div></div></footer>
+<script>
+const $=i=>document.getElementById(i);
+let files=[],root,sel=new Set(),open_=new Set(),timer,running=false,doneText="";
+const fmt=n=>{const u=["B","KB","MB","GB","TB"];let i=0;while(n>=1000&&i<4){n/=1000;i++}return(i?n.toFixed(1):n)+" "+u[i]};
+const waiting=new Map();let nextId=0;
+// MainActivity answers each Native.call by calling reply() with the same id.
+function reply(id,ok,json){const [res,rej]=waiting.get(id);waiting.delete(id);const v=JSON.parse(json);ok?res(v):rej(Error(v))}
+const api=(action,body)=>new Promise((res,rej)=>{waiting.set(++nextId,[res,rej]);Native.call(nextId,action,JSON.stringify(body||{}))});
+const say=t=>{$("msg").textContent=t||"";$("msg").hidden=!t};
+function build(){root={path:"",dirs:new Map(),files:[],all:[],size:0};
+ files.forEach((f,i)=>{let n=root;const parts=f.name.split("/");const add=n=>{if(f.ok)n.all.push(i);n.size+=f.size};add(n);
+  parts.slice(0,-1).forEach(p=>{if(!n.dirs.has(p))n.dirs.set(p,{path:n.path+p+"/",dirs:new Map(),files:[],all:[],size:0});n=n.dirs.get(p);add(n)});n.files.push(i)});
+ let n=root;while(n.dirs.size==1&&!n.files.length){n=[...n.dirs.values()][0];open_.add(n.path)}}
+function row(depth,ids,name,size,dir){const r=document.createElement("div");r.className="row"+(dir?" dir":"");r.style.paddingLeft=Math.min(depth,8)*18+"px";
+ const l=document.createElement("label"),c=document.createElement("input");c.type="checkbox";c.setAttribute("aria-label","Select "+name);
+ const k=ids.filter(i=>sel.has(i)).length;c.checked=ids.length>0&&k==ids.length;c.indeterminate=k>0&&k<ids.length;c.disabled=!ids.length||running;
+ const flip=()=>{if(c.disabled)return;const on=k<ids.length;ids.forEach(i=>on?sel.add(i):sel.delete(i));doneText="";draw()};c.onchange=flip;l.append(c);
+ const b=document.createElement("button");b.className="name";b.textContent=(dir?(open_.has(dir.path)?"▾ ":"▸ "):"")+name+(!dir&&!ids.length?" (not supported)":"");
+ if(dir)b.setAttribute("aria-expanded",open_.has(dir.path));
+ b.onclick=dir?()=>{open_.has(dir.path)?open_.delete(dir.path):open_.add(dir.path);draw()}:flip;
+ const s=document.createElement("span");s.className="size";s.textContent=fmt(size);r.append(l,b,s);return r}
+function draw(){const out=[],q=$("q").value.trim().toLowerCase();let hidden=0;const LIM=1000;
+ const put=(...a)=>{out.length<LIM?out.push(row(...a)):hidden++};
+ if(q)files.forEach((f,i)=>{if(f.name.toLowerCase().includes(q))put(0,f.ok?[i]:[],f.name,f.size)});
+ else(function walk(n,d){[...n.dirs].sort((a,b)=>a[0].localeCompare(b[0])).forEach(([k,v])=>{put(d,v.all,k,v.size,v);if(open_.has(v.path))walk(v,d+1)});
+  n.files.forEach(i=>put(d,files[i].ok?[i]:[],files[i].name.split("/").pop(),files[i].size))})(root,0);
+ $("tree").replaceChildren(...out);$("tree").hidden=!out.length;
+ $("more").hidden=!hidden&&!!out.length;$("more").textContent=out.length?hidden+" more not shown. Search to narrow the list.":"No files match.";foot()}
+function foot(){if(running)return;let s=0,p=0;sel.forEach(i=>{s+=files[i].size;p+=files[i].packed});$("dl").disabled=!sel.size;
+ $("sum").textContent=doneText||(sel.size?`${sel.size} selected · ${fmt(p)} to download, ${fmt(s)} on disk`:"Choose files or folders")}
+function setRun(v){running=v;$("dl").hidden=v;$("stop").hidden=!v;$("p").hidden=!v;$("go").disabled=v}
+function show(d){files=d.files;sel.clear();open_.clear();doneText="";$("q").value="";$("errs").textContent="";build();
+ $("info").textContent=`${files.length} files in a ${fmt(d.size)} ZIP. Saves to Download/ZipPicker`;$("list").hidden=$("foot").hidden=false;draw()}
+$("f").onsubmit=async e=>{e.preventDefault();say();$("go").disabled=true;$("go").textContent="Opening…";
+ try{const d=await api("open",{url:$("url").value});show(d)}
+ catch(x){say(x.message)}$("go").disabled=running;$("go").textContent="Open"};
+$("q").oninput=draw;
+$("dl").onclick=async()=>{say();$("errs").textContent="";try{await api("download",{ids:[...sel]});setRun(true);draw();poll()}catch(x){say(x.message);scrollTo(0,0)}};
+$("stop").onclick=()=>api("stop").catch(x=>say(x.message));
+async function poll(){clearTimeout(timer);let j;try{j=await api("status")}catch(x){say(x.message);timer=setTimeout(poll,3000);return}
+ if(!j)return;say();$("foot").hidden=false;$("p").value=j.total?j.bytes/j.total:0;
+ $("errs").textContent=j.errors.map(e=>e.name.split("/").pop()+": "+e.error).join("\n");$("errs").style.whiteSpace="pre-line";
+ if(j.running){setRun(true);$("sum").textContent=`${j.done} of ${j.files} done · ${fmt(j.bytes)} of ${fmt(j.total)} · ${fmt(Math.round(j.bytes/Math.max(j.elapsed,1)))}/s · ${j.current.split("/").pop()}`;timer=setTimeout(poll,700)}
+ else{setRun(false);doneText=(j.stop?"Stopped. ":j.errors.length?"Finished with problems. ":"Finished. ")+`${j.done} of ${j.files} files saved`+(j.skipped?` (${j.skipped} already there)`:"");files.length?draw():($("sum").textContent=doneText,$("dl").disabled=true)}}
+api("state").then(d=>{if(d){show(d);poll()}});
+</script></body></html>

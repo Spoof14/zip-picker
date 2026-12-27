@@ -1,0 +1,45 @@
+plugins {
+    id 'com.android.application' version '8.13.0'
+}
+
+def build = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+
+android {
+    namespace = 'io.github.spoof14.zippicker'
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = 'io.github.spoof14.zippicker'
+        minSdk = 29
+        // 34, not 35: Android limits background downloads to 6 hours a day for apps targeting 35.
+        targetSdk = 34
+        versionCode = build
+        versionName = "1.0.$build"
+        testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
+    }
+    buildTypes {
+        release {
+            // Signed with the build machine's debug key, so each CI build has a different signature.
+            signingConfig = signingConfigs.debug
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    sourceSets {
+        test.java.srcDirs += 'src/sharedTest/java'
+        androidTest.java.srcDirs += 'src/sharedTest/java'
+    }
+    lint {
+        disable += ['ExpiredTargetSdkVersion', 'OldTargetApi']
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test:core:1.6.1'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+}
