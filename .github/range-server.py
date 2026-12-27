@@ -1,8 +1,11 @@
-"""Serves a folder with support for byte ranges, for tests. Usage: range-server.py FOLDER PORT"""
+"""Serves a folder with support for byte ranges, for tests. Usage: range-server.py FOLDER PORT [DELAY]
+
+DELAY is in seconds for every 64 KB, to imitate a slow connection."""
 import http.server
 import pathlib
 import re
 import sys
+import time
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -16,7 +19,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             data = data[start:end + 1]
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        for i in range(0, len(data), 65536):
+            self.wfile.write(data[i:i + 65536])
+            if len(sys.argv) > 3:
+                time.sleep(float(sys.argv[3]))
 
 
 http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[2])), Handler).serve_forever()

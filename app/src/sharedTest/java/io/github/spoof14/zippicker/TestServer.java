@@ -29,8 +29,6 @@ class TestServer implements AutoCloseable {
     /** Responses are cut to this many bytes, and slowed down to one 64 KB block per delay. */
     volatile int cut = 300_000, delay;
     volatile boolean gone;
-    /** Served at /latest.json. */
-    volatile String json = "";
     final AtomicLong sent = new AtomicLong();
     final AtomicInteger open = new AtomicInteger(), mostOpen = new AtomicInteger();
 
@@ -97,8 +95,6 @@ class TestServer implements AutoCloseable {
             write(out, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n" + end);
         } else if (path.equals("/page")) {
             write(out, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\n" + end);
-        } else if (path.equals("/latest.json")) {
-            write(out, "HTTP/1.1 200 OK\r\nContent-Length: " + json.length() + "\r\n" + end + json);
         } else if (path.equals("/norange")) {
             write(out, "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 0\r\n" + end);
         } else if (path.equals("/moved")) {

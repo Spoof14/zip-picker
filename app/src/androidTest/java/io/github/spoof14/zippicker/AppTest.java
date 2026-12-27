@@ -44,7 +44,8 @@ public class AppTest {
             waitFor("typeof api=='function' && document.readyState=='complete'");
             js("localStorage.removeItem('unfinished')");
             js("$('url').value='" + server.url("/x.zip") + "';$('go').click()");
-            waitFor("!!document.querySelector('[aria-label=\"Select photos\"]')");
+            // Not just any list: the app may still show the ZIP from the previous test.
+            waitFor("zipUrl=='" + server.url("/x.zip") + "'");
             js("document.querySelector('[aria-label=\"Select photos\"]').click();$('dl').click()");
             waitFor("$('sum').textContent.startsWith('Finished. 2 of 2')");
         }
@@ -62,8 +63,7 @@ public class AppTest {
                     .setAction(Intent.ACTION_SEND).setType("text/plain")
                     .putExtra(Intent.EXTRA_TEXT, "My file " + server.url("/x.zip"));
             app = ActivityScenario.launch(share);
-            waitFor("!!document.querySelector('[aria-label=\"Select photos\"]')"
-                    + " && $('url').value.endsWith('/x.zip')");
+            waitFor("zipUrl=='" + server.url("/x.zip") + "'");
         }
         app.close();
     }

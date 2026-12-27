@@ -1,9 +1,9 @@
 package io.github.spoof14.zippicker;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 
 import android.app.UiAutomation;
-import android.os.ParcelFileDescriptor;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import androidx.test.core.app.ActivityScenario;
@@ -13,51 +13,45 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.math.BigInteger;
-import java.security.MessageDigest;
-
 /**
- * Updates the app to /data/local/tmp/newer.apk by pressing its update button and confirming.
- * Success ends this process, so .github/emulator-test.sh checks the installed version instead.
+ * Starts a download, presses the update button and confirms. Part of .github/emulator-test.sh, which
+ * serves the files. Success ends this process, so that script checks what happened.
  */
 @RunWith(AndroidJUnit4.class)
 public class UpdateTest {
-    private final UiAutomation device =
-            InstrumentationRegistry.getInstrumentation().getUiAutomation();
+    private static final String SERVER = "http://127.0.0.1:9100/";
 
     @Test
-    public void updatesItself() throws Exception {
-        ByteArrayOutputStream apk = new ByteArrayOutputStream();
-        try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(
-                device.executeShellCommand("cat /data/local/tmp/newer.apk"))) {
-            byte[] buf = new byte[65_536];
-            for (int n; (n = in.read(buf)) > 0; ) apk.write(buf, 0, n);
+    public void updatesDuringADownload() throws Exception {
+        UiAutomation device = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        ActivityScenario<MainActivity> app = ActivityScenario.launch(MainActivity.class);
+        app.onActivity(a -> a.api.releases = SERVER + "latest.json");
+        Thread.sleep(3000);
+        run(app, "localStorage.clear();$('url').value='" + SERVER + "big.zip';openUrl()"
+                + ".then(()=>{sel.add(0);$('dl').click()})");
+        for (int i = 0; i < 100; i++) {
+            Picker.Job j = MainActivity.PICKER.job();
+            if (j != null && j.bytes.get() > 5_000_000) break;
+            Thread.sleep(200);
         }
-        try (TestServer server = new TestServer(apk.toByteArray())) {
-            server.cut = Integer.MAX_VALUE;
-            byte[] hash = MessageDigest.getInstance("SHA-256").digest(apk.toByteArray());
-            server.json = "{\"tag_name\":\"v1.0.99999\",\"assets\":[{\"name\":\"zip-picker.apk\","
-                    + "\"digest\":\"" + String.format("sha256:%064x", new BigInteger(1, hash))
-                    + "\",\"browser_download_url\":\"" + server.url("/newer.apk") + "\"}]}";
-            ActivityScenario<MainActivity> app = ActivityScenario.launch(MainActivity.class);
-            app.onActivity(a -> a.api.releases = server.url("/latest.json"));
-            Thread.sleep(3000);
-            app.onActivity(a -> a.web.evaluateJavascript("$('ugo').onclick()", null));
-            for (int i = 0; i < 120; i++) {
-                Thread.sleep(500);
-                AccessibilityNodeInfo window = device.getRootInActiveWindow();
-                if (window == null || !String.valueOf(window.getPackageName())
-                        .contains("packageinstaller")) {
-                    continue;
-                }
-                for (AccessibilityNodeInfo button
-                        : window.findAccessibilityNodeInfosByViewId("android:id/button1")) {
-                    button.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-                }
+        assertEquals("downloading", true, MainActivity.PICKER.job().running);
+        run(app, "$('ugo').onclick()");
+        for (int i = 0; i < 120; i++) {
+            Thread.sleep(500);
+            AccessibilityNodeInfo window = device.getRootInActiveWindow();
+            if (window == null || !String.valueOf(window.getPackageName())
+                    .contains("packageinstaller")) {
+                continue;
+            }
+            for (AccessibilityNodeInfo button
+                    : window.findAccessibilityNodeInfosByViewId("android:id/button1")) {
+                button.performAction(AccessibilityNodeInfo.ACTION_CLICK);
             }
         }
         fail("The app is still running, so it wasn't updated.");
+    }
+
+    private static void run(ActivityScenario<MainActivity> app, String js) {
+        app.onActivity(a -> a.web.evaluateJavascript(js, null));
     }
 }
