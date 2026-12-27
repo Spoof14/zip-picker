@@ -33,7 +33,7 @@ public class UpdateTest {
         ActivityScenario<MainActivity> app = ActivityScenario.launch(MainActivity.class);
         app.onActivity(a -> a.api.releases = SERVER + "latest.json");
         Thread.sleep(3000);
-        run(app, "localStorage.clear();$('url').value='" + SERVER + "big.zip';openUrl()"
+        run(app, "$('url').value='" + SERVER + "big.zip';openUrl()"
                 + ".then(()=>{sel.add(0);draw();$('dl').click()})");
         for (int i = 0; i < 100; i++) {
             Picker.Job j = MainActivity.PICKER.job();

@@ -5,9 +5,13 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.IOException;
 import java.math.BigInteger;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
@@ -28,6 +32,11 @@ class Api {
     String releases = "https://api.github.com/repos/Spoof14/zip-picker/releases/latest";
     /** Null where the user has to update by hand. */
     private final Installer installer;
+    /**
+     * Keeps the page's settings and unfinished download. Null where the page's own storage is enough:
+     * on Android that is written with a delay, and lost if the app is ended right after.
+     */
+    private final File stateFile;
     private final Picker picker;
     /** Whether files can go anywhere, or only inside Downloads, as on Android. */
     private final boolean anyFolder;
@@ -37,12 +46,13 @@ class Api {
     private final String version;
 
     Api(Picker picker, boolean anyFolder, BooleanSupplier metered, String version,
-        Installer installer) {
+        Installer installer, File stateFile) {
         this.picker = picker;
         this.anyFolder = anyFolder;
         this.metered = metered;
         this.version = version;
         this.installer = installer;
+        this.stateFile = stateFile;
     }
 
     /** Does what the page asked for, and returns the answer as JSON. */
@@ -66,6 +76,11 @@ class Api {
                 return update();
             case "install":
                 install();
+                return null;
+            case "load":
+                return load();
+            case "save":
+                save(body);
                 return null;
             case "folder":
                 return new JSONObject().put("path", describe(folder(body.optString("folder"))))
@@ -156,6 +171,24 @@ class Api {
             if (order != 0) return order > 0;
         }
         return x.length > y.length;
+    }
+
+    private synchronized Object load() throws IOException {
+        if (stateFile == null || !stateFile.exists()) return null;
+        try {
+            return new JSONObject(new String(Files.readAllBytes(stateFile.toPath()),
+                    StandardCharsets.UTF_8));
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
+    private synchronized void save(JSONObject state) throws IOException {
+        if (stateFile == null) return;
+        // Written next to the old one first, so that there is always a complete file.
+        File temp = new File(stateFile.getPath() + ".tmp");
+        Files.write(temp.toPath(), state.toString().getBytes(StandardCharsets.UTF_8));
+        Files.move(temp.toPath(), stateFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
     }
 
     /** Turns what the user typed into a folder. Plain names are inside Downloads. */

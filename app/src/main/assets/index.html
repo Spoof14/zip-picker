@@ -50,6 +50,13 @@ const waiting=new Map();let nextId=0;
 // The app answers each Native.call by calling reply() with the same id.
 function reply(id,ok,json){const [res,rej]=waiting.get(id);waiting.delete(id);const v=JSON.parse(json);ok?res(v):rej(Error(v))}
 const api=(action,body)=>new Promise((res,rej)=>{waiting.set(++nextId,[res,rej]);Native.call(nextId,action,JSON.stringify(body||{}))});
+// What to remember between visits. The Android app also keeps it in a file, which is written at once.
+let state={},saving=Promise.resolve();
+async function loadState(){state=await api("load").catch(()=>null);if(state)return;state={};
+ for(const k of ["settings","unfinished","afterUpdate"])try{state[k]=JSON.parse(localStorage[k])}catch(e){}}
+function keep(key,value){if(value)state[key]=value;else delete state[key];
+ try{value?localStorage[key]=JSON.stringify(value):localStorage.removeItem(key)}catch(e){localStorage.removeItem(key)}
+ const copy={...state};return saving=saving.then(()=>api("save",copy)).catch(()=>{})}
 const say=t=>{$("msg").textContent=t||"";$("msg").hidden=!t};
 function build(){root={path:"",dirs:new Map(),files:[],all:[],size:0};
  files.forEach((f,i)=>{let n=root;const parts=f.name.split("/");const add=n=>{if(f.ok)n.all.push(i);n.size+=f.size};add(n);
@@ -81,17 +88,17 @@ function show(d,tick){files=d.files;zipUrl=d.url;if(!$("url").value)$("url").val
  const u=tick||unfinished();if(u){const ids=new Map(files.map((f,i)=>[f.name,i])),found=u.names.map(n=>ids.get(n));if(found.every(i=>i!=null&&files[i].ok))found.forEach(i=>sel.add(i))}
  $("resume").hidden=true;draw()}
 // The files of a download that hasn't finished, kept so that it can continue after the app was closed.
-function unfinished(){try{return JSON.parse(localStorage.unfinished||"null")}catch(e){return null}}
+const unfinished=()=>state.unfinished;
 const chosen=()=>({url:zipUrl,names:[...sel].map(i=>files[i].name),folder:options().folder,flat:options().flat});
-function remember(){try{localStorage.unfinished=JSON.stringify(chosen())}catch(e){localStorage.removeItem("unfinished")}}
+const remember=()=>keep("unfinished",chosen());
 function offerResume(){const u=unfinished();if(!u||running||files.length)return;
  $("rtext").textContent=`You have an unfinished download: ${u.names.length==1?u.names[0].split("/").pop():u.names.length+" files"}.`;$("resume").hidden=false}
 // Before an update, notes what is open or downloading, so that the new version can carry on with it.
-function keepForUpdate(){if(files.length)try{localStorage.afterUpdate=JSON.stringify({...chosen(),running})}catch(e){}}
-async function carryOn(){const u=JSON.parse(localStorage.afterUpdate||"null");localStorage.removeItem("afterUpdate");if(!u||running||files.length)return;
+const keepForUpdate=()=>files.length?keep("afterUpdate",{...chosen(),running}):null;
+async function carryOn(){const u=state.afterUpdate;if(u)keep("afterUpdate");if(!u||running||files.length)return;
  if(u.running&&unfinished())return $("ryes").onclick();
  $("url").value=u.url;await openUrl(u)}
-$("rno").onclick=()=>{localStorage.removeItem("unfinished");$("resume").hidden=true};
+$("rno").onclick=()=>{keep("unfinished");$("resume").hidden=true};
 $("ryes").onclick=async()=>{const u=unfinished();$("folder").value=u.folder;$("keep").checked=!u.flat;$("opts").onchange();$("url").value=u.url;
  if(await openUrl()){if(sel.size)$("dl").click()}else say($("msg").textContent+" The same files will be ticked again when you open a new link to this ZIP.")};
 $("f").onsubmit=e=>{e.preventDefault();openUrl()};
@@ -104,8 +111,9 @@ const options=()=>({connections:+$("n").value,folder:$("folder").value,flat:!$("
 async function showFolder(){try{const f=await api("folder",options());$("where").textContent=f.path;$("wifirow").hidden=!f.wifi;
  $("folder").placeholder=f.any?"ZipPicker, or a full path like D:\\Files":"ZipPicker";
  if(files.length)$("info").textContent=$("info").textContent.replace(/Saves to .*/,()=>"Saves to "+f.path)}catch(x){say(x.message)}}
-const saved=JSON.parse(localStorage.settings||"{}");$("n").value=saved.connections||4;$("folder").value=saved.folder||"";$("keep").checked=!saved.flat;$("wifi").checked=!!saved.wifiOnly;$("limit").value=(saved.speedLimit||0)/1e6;
-$("opts").onchange=()=>{localStorage.settings=JSON.stringify(options());running?api("adjust",options()).catch(x=>say(x.message)):showFolder()};
+function applySettings(){const saved=state.settings||{};$("n").value=saved.connections||4;$("folder").value=saved.folder||"";$("keep").checked=!saved.flat;$("wifi").checked=!!saved.wifiOnly;$("limit").value=(saved.speedLimit||0)/1e6}
+
+$("opts").onchange=()=>{keep("settings",options());running?api("adjust",options()).catch(x=>say(x.message)):showFolder()};
 $("dl").onclick=async()=>{say();$("errs").textContent="";try{await api("download",{ids:[...sel],...options()});remember();rate=[];setRun(true);draw();poll()}catch(x){say(x.message);scrollTo(0,0)}};
 $("stop").onclick=()=>api("stop").catch(x=>say(x.message));
 let rate=[];
@@ -117,10 +125,10 @@ async function poll(){clearTimeout(timer);let j;try{j=await api("status")}catch(
  if(!j)return;say();$("foot").hidden=false;$("p").value=j.total?j.bytes/j.total:0;
  $("errs").textContent=j.errors.map(e=>e.name.split("/").pop()+": "+e.error).join("\n");$("errs").style.whiteSpace="pre-line";
  if(j.running){setRun(true);$("sum").textContent=`${j.done} of ${j.files} done · ${fmt(j.bytes)} of ${fmt(j.total)} · ${pace(j)} · ${j.active.length==1?j.active[0].split("/").pop():j.active.length+" files at once"}`;timer=setTimeout(poll,700)}
- else{setRun(false);if(!j.stop&&j.done==j.files){localStorage.removeItem("unfinished");localStorage.removeItem("afterUpdate")}doneText=(j.stop?"Stopped. Download again to continue. ":j.errors.length?"Finished with problems. ":"Finished. ")+`${j.done} of ${j.files} files saved`+(j.skipped?` (${j.skipped} already there)`:"");files.length?draw():($("sum").textContent=doneText,$("dl").disabled=true)}}
-showFolder().then(()=>api("state")).then(d=>{if(d){show(d);return poll()}}).then(carryOn).then(()=>{offerResume();return openShared()});
+ else{setRun(false);if(!j.stop&&j.done==j.files){keep("unfinished");keep("afterUpdate")}doneText=(j.stop?"Stopped. Download again to continue. ":j.errors.length?"Finished with problems. ":"Finished. ")+`${j.done} of ${j.files} files saved`+(j.skipped?` (${j.skipped} already there)`:"");files.length?draw():($("sum").textContent=doneText,$("dl").disabled=true)}}
+loadState().then(()=>{applySettings();return showFolder()}).then(()=>api("state")).then(d=>{if(d){show(d);return poll()}}).then(carryOn).then(()=>{offerResume();return openShared()});
 $("ugo").onclick=async()=>{say();const old=$("utext").textContent;$("ugo").disabled=true;$("utext").textContent="Getting the update…";
- try{keepForUpdate();await api("install");if(window.awaitRestart){$("utext").textContent="Installing. Zip Picker restarts by itself in a moment.";await awaitRestart()}else $("utext").textContent="Confirm the update when Android asks, then tap Open to carry on."}
- catch(x){localStorage.removeItem("afterUpdate");say(x.message);$("utext").textContent=old}$("ugo").disabled=false};
+ try{await keepForUpdate();await api("install");if(window.awaitRestart){$("utext").textContent="Installing. Zip Picker restarts by itself in a moment.";await awaitRestart()}else $("utext").textContent="Confirm the update when Android asks, then tap Open to carry on."}
+ catch(x){keep("afterUpdate");say(x.message);$("utext").textContent=old}$("ugo").disabled=false};
 api("update").then(v=>{if(v){$("utext").textContent=`Version ${v.version} is available.`;$("ugo").hidden=!v.install;$("update").hidden=false}}).catch(()=>{});
 </script></body></html>

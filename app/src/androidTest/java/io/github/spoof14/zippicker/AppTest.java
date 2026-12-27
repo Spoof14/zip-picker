@@ -42,7 +42,7 @@ public class AppTest {
         try (TestServer server = new TestServer(TestServer.sampleZip())) {
             app = ActivityScenario.launch(MainActivity.class);
             waitFor("typeof api=='function' && document.readyState=='complete'");
-            js("localStorage.removeItem('unfinished')");
+            js("keep('unfinished')");
             js("$('url').value='" + server.url("/x.zip") + "';$('go').click()");
             // Not just any list: the app may still show the ZIP from the previous test.
             waitFor("zipUrl=='" + server.url("/x.zip") + "'");

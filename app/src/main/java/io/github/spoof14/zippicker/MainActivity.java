@@ -41,10 +41,10 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         api = new Api(PICKER, false,
                 getSystemService(ConnectivityManager.class)::isActiveNetworkMetered, version(),
-                new UpdateInstaller.Starter(this));
+                new UpdateInstaller.Starter(this), new File(getFilesDir(), "state.json"));
         web = new WebView(this);
         web.getSettings().setJavaScriptEnabled(true);
-        web.getSettings().setDomStorageEnabled(true); // Remembers the settings.
+        web.getSettings().setDomStorageEnabled(true); // Has the settings from before 1.0.17.
         web.addJavascriptInterface(new Bridge(), "Native");
         web.setWebViewClient(new WebViewClient() {
             @Override
