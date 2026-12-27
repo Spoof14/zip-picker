@@ -86,20 +86,15 @@ class Api {
                 return new JSONObject().put("path", describe(folder(body.optString("folder"))))
                         .put("any", anyFolder).put("wifi", metered != null);
             case "download":
-                JSONArray a = body.getJSONArray("ids");
-                List<Integer> ids = new ArrayList<>();
-                for (int i = 0; i < a.length(); i++) ids.add(a.getInt(i));
-                Picker.Options o = new Picker.Options();
-                o.connections = body.getInt("connections");
-                o.folder = folder(body.optString("folder"));
-                o.flat = body.optBoolean("flat");
-                o.wifiOnly = metered != null && body.optBoolean("wifiOnly");
-                o.speedLimit = body.optLong("speedLimit");
-                picker.start(ids, o, o.wifiOnly && metered.getAsBoolean());
+                Picker.Options o = options(body);
+                picker.start(ids(body), o, o.wifiOnly && metered.getAsBoolean());
+                return null;
+            case "check":
+                picker.check(ids(body), options(body));
                 return null;
             case "adjust":
                 Picker.Job j = picker.job();
-                if (j != null && j.running) {
+                if (j != null && j.running && !j.checking) {
                     j.setConnections(body.getInt("connections"));
                     j.speedLimit = body.optLong("speedLimit");
                     j.wifiOnly = metered != null && body.optBoolean("wifiOnly");
@@ -114,6 +109,23 @@ class Api {
             default:
                 throw new IllegalArgumentException(action);
         }
+    }
+
+    private static List<Integer> ids(JSONObject body) throws JSONException {
+        JSONArray a = body.getJSONArray("ids");
+        List<Integer> ids = new ArrayList<>();
+        for (int i = 0; i < a.length(); i++) ids.add(a.getInt(i));
+        return ids;
+    }
+
+    private Picker.Options options(JSONObject body) throws JSONException, PickerException {
+        Picker.Options o = new Picker.Options();
+        o.connections = body.getInt("connections");
+        o.folder = folder(body.optString("folder"));
+        o.flat = body.optBoolean("flat");
+        o.wifiOnly = metered != null && body.optBoolean("wifiOnly");
+        o.speedLimit = body.optLong("speedLimit");
+        return o;
     }
 
     /** Reads about the newest release. Returns it if it's newer than this version, or else null. */
@@ -222,6 +234,8 @@ class Api {
                 .put("active", new JSONArray(j.active)).put("bytes", j.bytes.get())
                 .put("received", j.received.get()).put("total", j.total)
                 .put("files", j.files).put("done", j.done.get()).put("skipped", j.skipped)
+                .put("checking", j.checking).put("damaged", new JSONArray(j.damaged))
+                .put("missing", new JSONArray(j.missing))
                 .put("errors", new JSONArray(j.errors)).put("elapsed", j.seconds());
     }
 }

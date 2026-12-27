@@ -12,6 +12,8 @@ An app for Android and Windows that downloads only the files you want from a ZIP
 
 Several files, and several parts of large files, download at once. Downloads continue in the background, reconnect after network trouble, and pick up where they left off if you stop them. Each file is checked against the ZIP's checksum. Files you already have are skipped.
 
+**Check** compares files you already have with the sizes and checksums in the ZIP, without downloading them again. It checks the files you ticked, or all that are there if none are ticked. Damaged and missing files are then ticked, so that **Download** gets them again.
+
 Unfinished files end in `.part`. Keep them to continue later, or delete them if you don't want the file any more.
 
 Under **Settings** you can choose the folder, the number of connections, whether to keep the ZIP's folders, and (on Android) whether to wait for Wi-Fi. The number of connections and the Wi-Fi setting can also be changed during a download. On Android the folder is always inside `Download`.

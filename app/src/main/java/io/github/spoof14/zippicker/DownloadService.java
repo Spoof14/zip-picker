@@ -58,10 +58,11 @@ public class DownloadService extends Service {
             return;
         }
         if (j != null && (!j.stop || !j.errors.isEmpty())) {
-            String text = j.done.get() + " of " + j.files + " files saved";
+            String what = j.checking ? "Check" : "Download";
+            boolean good = j.errors.isEmpty() && j.missing.isEmpty();
+            String text = j.done.get() + " of " + j.files + (j.checking ? " files are fine" : " files saved");
             notifications.notify(FINISHED, base(
-                    j.errors.isEmpty() ? "Download finished" : "Download finished with problems",
-                    text).setAutoCancel(true).build());
+                    what + (good ? " finished" : " finished with problems"), text).setAutoCancel(true).build());
         }
         stopSelf(startId);
     }
@@ -70,7 +71,9 @@ public class DownloadService extends Service {
         Picker.Job j = MainActivity.PICKER.job();
         int percent = j == null || j.total == 0 ? 0 : (int) (j.bytes.get() * 100 / j.total);
         String text = j == null ? "" : j.done.get() + " of " + j.files + " files, " + percent + "%";
-        return base(j != null && j.paused ? "Waiting for Wi-Fi" : "Downloading", text).setOngoing(true).setOnlyAlertOnce(true)
+        String title = j != null && j.checking ? "Checking files"
+                : j != null && j.paused ? "Waiting for Wi-Fi" : "Downloading";
+        return base(title, text).setOngoing(true).setOnlyAlertOnce(true)
                 .setProgress(100, percent, false).build();
     }
 

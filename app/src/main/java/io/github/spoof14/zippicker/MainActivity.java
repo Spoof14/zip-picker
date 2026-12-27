@@ -112,7 +112,7 @@ public class MainActivity extends Activity {
                     } else {
                         result = api.handle(action, body);
                     }
-                    if (action.equals("download")) {
+                    if (action.equals("download") || action.equals("check")) {
                         startForegroundService(new Intent(MainActivity.this, DownloadService.class));
                     }
                 } catch (Exception e) {

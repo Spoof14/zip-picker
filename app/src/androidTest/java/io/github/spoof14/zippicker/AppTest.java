@@ -48,6 +48,16 @@ public class AppTest {
             waitFor("zipUrl=='" + server.url("/x.zip") + "'");
             js("document.querySelector('[aria-label=\"Select photos\"]').click();$('dl').click()");
             waitFor("$('sum').textContent.startsWith('Finished. 2 of 2')");
+            js("$('chk').click()");
+            waitFor("$('sum').textContent.startsWith('All 2 files are fine')");
+            File text = new File(MainActivity.PICKER.root, "photos/notes.txt");
+            byte[] damaged = TestServer.TEXT.clone();
+            damaged[5] ^= 1;
+            Files.write(text.toPath(), damaged);
+            js("$('chk').click()");
+            waitFor("$('sum').textContent.startsWith('1 of 2 files are fine, 1 damaged')");
+            js("$('dl').click()");
+            waitFor("$('sum').textContent.startsWith('Finished. 1 of 1')");
         }
         File photos = new File(MainActivity.PICKER.root, "photos");
         assertTrue(photos.getPath(), photos.getPath().endsWith("Download/ZipPicker/photos"));

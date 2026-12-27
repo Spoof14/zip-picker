@@ -17,8 +17,10 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -248,6 +250,52 @@ public class PickerTest {
             assertEquals(1, finish(p).errors.size());
         }
         assertFalse(new File(tmp.getRoot(), "photos/raw.bin").exists());
+    }
+
+    @Test
+    public void checksSavedFilesAndReplacesDamagedOnes() throws Exception {
+        Picker p = new Picker(tmp.getRoot());
+        File raw = new File(p.root, "photos/raw.bin"), text = new File(p.root, "photos/notes.txt");
+        byte[] damaged = TestServer.RAW.clone();
+        damaged[9] ^= 1;
+        try (TestServer s = new TestServer(TestServer.sampleZip())) {
+            p.open(s.url("/x.zip"));
+            assertThrows(PickerException.class, () -> p.check(List.of(), connections(4)));
+            p.start(List.of(0, 1, 3), connections(4), false);
+            finish(p);
+            long before = s.sent.get();
+            p.check(List.of(), connections(4));
+            assertEquals("only files that are there", 3, finish(p).files);
+            assertEquals(3, p.job().done.get());
+            assertEquals(p.job().total, p.job().bytes.get());
+
+            Files.write(raw.toPath(), damaged);
+            Files.write(text.toPath(), new byte[5]);
+            p.check(List.of(0, 1, 3, 4), connections(4));
+            Picker.Job j = finish(p);
+            assertEquals(1, j.done.get());
+            assertEquals(Set.of(0, 1), new HashSet<>(j.damaged));
+            assertEquals(List.of(4), j.missing);
+            assertEquals(2, j.errors.size());
+            assertArrayEquals("only reads", damaged, bytes(p.root, "photos/raw.bin"));
+            assertEquals("needs no network", before, s.sent.get());
+
+            // The right size isn't enough to skip a damaged file, not even after a restart.
+            s.gone = true;
+            p.start(List.of(0), connections(4), false);
+            assertEquals(1, finish(p).errors.size());
+            assertArrayEquals("kept until replaced", damaged, bytes(p.root, "photos/raw.bin"));
+            s.gone = false;
+            Picker restarted = new Picker(p.root);
+            restarted.open(s.url("/x.zip"));
+            restarted.start(List.of(0, 1, 3, 4), connections(4), false);
+            assertEquals(List.of(), finish(restarted).errors);
+            assertEquals(1, restarted.job().skipped);
+            restarted.check(List.of(0, 1, 3, 4), connections(4));
+            assertEquals(4, finish(restarted).done.get());
+        }
+        assertArrayEquals(TestServer.RAW, bytes(p.root, "photos/raw.bin"));
+        assertEquals("no leftovers", 2, new File(p.root, "photos").list().length);
     }
 
     @Test

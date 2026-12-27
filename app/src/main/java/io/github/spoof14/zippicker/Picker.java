@@ -14,9 +14,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -47,12 +49,16 @@ class Picker {
         long speedLimit;
     }
 
-    /** Progress of one download. Written by its worker thread, read by the screen. */
+    /** Progress of one download or check. Written by its worker threads, read by the screen. */
     static class Job {
         final long began = System.nanoTime();
         final List<String> errors = new CopyOnWriteArrayList<>();
         final File root;
         final boolean flat;
+        /** Checks files that are already saved, instead of downloading. Done then counts good files. */
+        boolean checking;
+        /** What a check found, as positions in the list of files. */
+        final List<Integer> damaged = new CopyOnWriteArrayList<>(), missing = new ArrayList<>();
         volatile boolean wifiOnly;
         volatile long speedLimit;
         private long nextRead = System.nanoTime();
@@ -145,6 +151,8 @@ class Picker {
     }
 
     static final int MAX_CONNECTIONS = 32;
+    /** Reading many files at once would only slow down the storage. */
+    private static final int CHECKS_AT_ONCE = 2;
 
     static {
         // Otherwise only 5 connections are kept for reuse, and the rest reconnect for every piece.
@@ -167,6 +175,8 @@ class Picker {
     private Remote remote;
     private List<ZipIndex.Entry> entries;
     private volatile Job job;
+    /** Files that a check found damaged. They are downloaded again even if their size is right. */
+    private final Set<File> damaged = ConcurrentHashMap.newKeySet();
 
     Picker(File root) {
         this.root = root;
@@ -190,7 +200,8 @@ class Picker {
 
     private void requireIdle() throws PickerException {
         Job j = job;
-        if (j != null && j.running) throw new PickerException("A download is running. Stop it first.");
+        if (j != null && j.running) throw new PickerException("A download or check is running. "
+                + "Stop it first.");
     }
 
     void open(String url) throws IOException {
@@ -202,6 +213,7 @@ class Picker {
             remote = r;
             entries = list;
             job = null;
+            damaged.clear();
         }
     }
 
@@ -243,9 +255,89 @@ class Picker {
             throw new PickerException(String.format(Locale.US, "Not enough space: these files need "
                     + "%.1f GB and %.1f GB is free.", need / 1e9, free / 1e9));
         }
+        for (ZipIndex.Entry e : todo) {
+            // Marks the damaged file as unfinished, so that this also holds after a restart.
+            if (damaged.contains(j.target(e))) j.partFile(e).createNewFile();
+        }
         job = j;
         Remote r = remote;
-        new Thread(() -> run(j, r, todo), "download").start();
+        new Thread(() -> run(j, todo, e -> {
+            if (!new FileDownload(j, r, e).run()) return false;
+            damaged.remove(j.target(e));
+            return true;
+        }), "download").start();
+    }
+
+    /**
+     * Compares saved files with the sizes and checksums in the ZIP. Only reads them, and needs no
+     * network. Without any ids it checks every file of the ZIP that is there.
+     */
+    synchronized void check(List<Integer> ids, Options options) throws IOException {
+        requireIdle();
+        Job j = new Job(options.folder == null ? root : options.folder, options.flat, false,
+                CHECKS_AT_ONCE);
+        j.checking = true;
+        List<ZipIndex.Entry> todo = new ArrayList<>();
+        Map<ZipIndex.Entry, Integer> positions = new HashMap<>();
+        boolean all = ids.isEmpty();
+        for (int i = 0, n = all ? entries.size() : ids.size(); i < n; i++) {
+            int id = all ? i : ids.get(i);
+            ZipIndex.Entry e = entries.get(id);
+            if (all && !e.supported()) continue;
+            File f = j.target(e);
+            if (f.isFile()) {
+                j.files++;
+                j.total += f.length();
+                todo.add(e);
+                positions.put(e, id);
+            } else if (!all) {
+                j.files++;
+                j.missing.add(id);
+            }
+        }
+        if (j.files == 0) {
+            throw new PickerException("None of this ZIP's files are in " + j.root + " yet.");
+        }
+        job = j;
+        new Thread(() -> run(j, todo, e -> {
+            String problem = problem(j, e);
+            if (j.stop) return false;
+            if (problem == null) {
+                damaged.remove(j.target(e));
+                return true;
+            }
+            damaged.add(j.target(e));
+            j.damaged.add(positions.get(e));
+            j.errors.add(shortName(e) + ": " + problem);
+            return false;
+        }), "check").start();
+    }
+
+    /** Reads a saved file. Returns what is wrong with it, or null. */
+    private static String problem(Job j, ZipIndex.Entry e) throws IOException {
+        File f = j.target(e);
+        long length = f.length();
+        if (length != e.size) {
+            count(j, length);
+            return String.format(Locale.US, "Wrong size, %,d bytes instead of %,d.", length, e.size);
+        }
+        CRC32 crc = new CRC32();
+        try (InputStream in = new FileInputStream(f)) {
+            byte[] buf = new byte[1 << 18];
+            int n;
+            while (!j.stop && (n = in.read(buf)) > 0) {
+                crc.update(buf, 0, n);
+                count(j, n);
+            }
+        } catch (IOException ex) {
+            throw new PickerException("Can't read it, so it wasn't checked.");
+        }
+        return crc.getValue() == e.crc ? null : "Damaged, its checksum doesn't match.";
+    }
+
+    private static void count(Job j, long n) {
+        j.bytes.addAndGet(n);
+        j.received.addAndGet(n);
     }
 
     void stop() {
@@ -256,7 +348,9 @@ class Picker {
     private boolean have(Job j, ZipIndex.Entry e) {
         try {
             File f = j.target(e);
-            return f.isFile() && f.length() == e.size;
+            // With a part file beside it, it was damaged and is being replaced.
+            return f.isFile() && f.length() == e.size && !damaged.contains(f)
+                    && !j.partFile(e).exists();
         } catch (PickerException ex) {
             return false;
         }
@@ -266,14 +360,19 @@ class Picker {
         return e.name.substring(e.name.lastIndexOf('/') + 1);
     }
 
-    private void run(Job j, Remote r, List<ZipIndex.Entry> todo) {
+    /** Handles one file. Returns whether it is now known to be good. */
+    private interface Work {
+        boolean on(ZipIndex.Entry e) throws IOException;
+    }
+
+    private void run(Job j, List<ZipIndex.Entry> todo, Work work) {
         try {
             for (ZipIndex.Entry e : todo) {
                 j.fileThreads.execute(() -> {
                     if (j.stop) return;
                     j.active.add(e.name);
                     try {
-                        if (new FileDownload(j, r, e).run()) j.done.incrementAndGet();
+                        if (work.on(e)) j.done.incrementAndGet();
                     } catch (LinkException ex) {
                         synchronized (j) {
                             if (!j.stop) j.errors.add(ex.getMessage());
@@ -448,6 +547,8 @@ class Picker {
                 }
                 if (size != entry.size || crc.getValue() != entry.crc) {
                     part.delete();
+                    // An older copy that a check found damaged stays marked as unfinished.
+                    if (dest.exists()) part.createNewFile();
                     throw new PickerException("It arrived damaged (checksum mismatch). Try it again.");
                 }
                 try {

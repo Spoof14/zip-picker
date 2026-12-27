@@ -41,10 +41,10 @@ progress{width:100%;height:8px;accent-color:var(--acc);margin-bottom:8px}
 <p id="msg" role="alert" hidden></p>
 <section id="list" hidden><p id="info"></p><div class="find"><input id="q" type="search" aria-label="Search files" placeholder="Search files"><select id="sort" aria-label="Sort by"><option value="">By name<option value="size">Largest first</select></div><div id="tree"></div><p id="more" class="note" hidden></p></section></main>
 <footer id="foot" hidden><div><progress id="p" max="1" value="0" aria-label="Download progress" hidden></progress><div id="errs"></div>
-<div class="bar"><span id="sum"></span><button id="dl">Download</button><button id="stop" class="alt" hidden>Stop</button></div></div></footer>
+<div class="bar"><span id="sum"></span><button id="chk" class="alt">Check</button><button id="dl">Download</button><button id="stop" class="alt" hidden>Stop</button></div></div></footer>
 <script>
 const $=i=>document.getElementById(i);
-let zipUrl="",files=[],root,sel=new Set(),open_=new Set(),timer,running=false,doneText="";
+let zipUrl="",files=[],root,sel=new Set(),open_=new Set(),timer,running=false,checking=false,doneText="";
 const fmt=n=>{const u=["B","KB","MB","GB","TB"];let i=0;while(n>=1000&&i<4){n/=1000;i++}return(i?n.toFixed(1):n)+" "+u[i]};
 const waiting=new Map();let nextId=0;
 // The app answers each Native.call by calling reply() with the same id.
@@ -82,7 +82,7 @@ function draw(){const out=[],q=$("q").value.trim().toLowerCase();let hidden=0;co
  $("more").hidden=!hidden&&!!out.length;$("more").textContent=out.length?hidden+" more not shown. Search to narrow the list.":"No files match.";foot()}
 function foot(){if(running)return;let s=0,p=0;sel.forEach(i=>{s+=files[i].size;p+=files[i].packed});$("dl").disabled=!sel.size;
  $("sum").textContent=doneText||(sel.size?`${sel.size} selected · ${fmt(p)} to download, ${fmt(s)} on disk`:"Choose files or folders")}
-function setRun(v){running=v;$("dl").hidden=v;$("stop").hidden=!v;$("p").hidden=!v;$("go").disabled=$("folder").disabled=$("keep").disabled=v}
+function setRun(v){running=v;$("dl").hidden=$("chk").hidden=v;$("stop").hidden=!v;$("p").hidden=!v;$("go").disabled=$("folder").disabled=$("keep").disabled=v}
 function show(d,tick){files=d.files;zipUrl=d.url;if(!$("url").value)$("url").value=d.url;sel.clear();open_.clear();doneText="";$("q").value="";$("errs").textContent="";build();
  $("info").textContent=`${files.length} files in a ${fmt(d.size)} ZIP. Saves to ${$("where").textContent}`;$("list").hidden=$("foot").hidden=false;
  const u=tick||unfinished();if(u){const ids=new Map(files.map((f,i)=>[f.name,i])),found=u.names.map(n=>ids.get(n));if(found.every(i=>i!=null&&files[i].ok))found.forEach(i=>sel.add(i))}
@@ -94,7 +94,7 @@ const remember=()=>keep("unfinished",chosen());
 function offerResume(){const u=unfinished();if(!u||running||files.length)return;
  $("rtext").textContent=`You have an unfinished download: ${u.names.length==1?u.names[0].split("/").pop():u.names.length+" files"}.`;$("resume").hidden=false}
 // Before an update, notes what is open or downloading, so that the new version can carry on with it.
-const keepForUpdate=()=>files.length?keep("afterUpdate",{...chosen(),running}):null;
+const keepForUpdate=()=>files.length?keep("afterUpdate",{...chosen(),running:running&&!checking}):null;
 async function carryOn(){const u=state.afterUpdate;if(u)keep("afterUpdate");if(!u||running||files.length)return;
  if(u.running&&unfinished())return $("ryes").onclick();
  $("url").value=u.url;await openUrl(u)}
@@ -105,7 +105,7 @@ $("f").onsubmit=e=>{e.preventDefault();openUrl()};
 async function openUrl(tick){let ok=false;say();$("go").disabled=true;$("go").textContent="Opening…";
  try{const d=await api("open",{url:$("url").value});show(d,tick);ok=true}
  catch(x){say(x.message)}$("go").disabled=running;$("go").textContent="Open";return ok}
-async function openShared(){const u=await api("shared").catch(()=>null);if(!u)return;$("url").value=u;if(running)say("A download is running. Tap Open when it has finished.");else await openUrl()}
+async function openShared(){const u=await api("shared").catch(()=>null);if(!u)return;$("url").value=u;if(running)say("A download or check is running. Tap Open when it has finished.");else await openUrl()}
 $("q").oninput=$("sort").onchange=draw;
 const options=()=>({connections:+$("n").value,folder:$("folder").value,flat:!$("keep").checked,wifiOnly:$("wifi").checked,speedLimit:$("limit").value*1e6});
 async function showFolder(){try{const f=await api("folder",options());$("where").textContent=f.path;$("wifirow").hidden=!f.wifi;
@@ -115,16 +115,22 @@ function applySettings(){const saved=state.settings||{};$("n").value=saved.conne
 
 $("opts").onchange=()=>{keep("settings",options());running?api("adjust",options()).catch(x=>say(x.message)):showFolder()};
 $("dl").onclick=async()=>{say();$("errs").textContent="";try{await api("download",{ids:[...sel],...options()});remember();rate=[];setRun(true);draw();poll()}catch(x){say(x.message);scrollTo(0,0)}};
+// Compares saved files with the ZIP's sizes and checksums: the ticked files, or else all that are there.
+$("chk").onclick=async()=>{say();$("errs").textContent="";try{await api("check",{ids:[...sel],...options()});rate=[];setRun(true);draw();poll()}catch(x){say(x.message);scrollTo(0,0)}};
 $("stop").onclick=()=>api("stop").catch(x=>say(x.message));
 let rate=[];
 // Speed over the last 10 seconds, and the time left at that speed.
 function pace(j){rate.push([j.elapsed,j.received]);while(rate.length>2&&rate[0][0]<j.elapsed-10)rate.shift();
- const [t,n]=rate[0],v=j.elapsed>t?(j.received-n)/(j.elapsed-t):0;if(j.paused)return "Waiting for Wi-Fi";if(j.bytes>=j.total)return "Checking files";if(v<1)return "Connecting";
+ const [t,n]=rate[0],v=j.elapsed>t?(j.received-n)/(j.elapsed-t):0;if(j.paused)return "Waiting for Wi-Fi";if(j.bytes>=j.total)return j.checking?"Almost done":"Checking files";if(v<1)return j.checking?"Starting":"Connecting";
  const m=Math.ceil((j.total-j.bytes)/v/60);return `${fmt(Math.round(v))}/s · ${m<2?"under a minute":m<60?m+" min":Math.floor(m/60)+" h "+m%60+" min"} left`}
 async function poll(){clearTimeout(timer);let j;try{j=await api("status")}catch(x){say(x.message);timer=setTimeout(poll,3000);return}
  if(!j)return;say();$("foot").hidden=false;$("p").value=j.total?j.bytes/j.total:0;
- $("errs").textContent=j.errors.map(e=>e.name.split("/").pop()+": "+e.error).join("\n");$("errs").style.whiteSpace="pre-line";
- if(j.running){setRun(true);$("sum").textContent=`${j.done} of ${j.files} done · ${fmt(j.bytes)} of ${fmt(j.total)} · ${pace(j)} · ${j.active.length==1?j.active[0].split("/").pop():j.active.length+" files at once"}`;timer=setTimeout(poll,700)}
+ checking=j.checking;$("errs").textContent=j.errors.join("\n");$("errs").style.whiteSpace="pre-line";
+ if(j.running){setRun(true);$("sum").textContent=`${j.checking?"Checking · ":""}${j.done} of ${j.files} ${j.checking?"fine":"done"} · ${fmt(j.bytes)} of ${fmt(j.total)} · ${pace(j)} · ${j.active.length==1?j.active[0].split("/").pop():j.active.length+" files at once"}`;timer=setTimeout(poll,700)}
+ else if(j.checking){setRun(false);const again=[...j.damaged,...j.missing],bad=j.damaged.length,gone=j.missing.length,unread=j.errors.length-bad;
+  if(again.length){sel.clear();again.forEach(i=>sel.add(i))}
+  doneText=(j.stop?"Check stopped. ":"")+(!j.stop&&j.done==j.files?(j.files==1?"The file is fine.":`All ${j.files} files are fine.`)+" Size and checksum match."
+   :[`${j.done} of ${j.files} files are fine`,bad&&bad+" damaged",gone&&gone+" missing",unread&&unread+" couldn't be checked"].filter(Boolean).join(", ")+"."+(again.length?" Tap Download to get the ticked files again.":""));draw()}
  else{setRun(false);if(!j.stop&&j.done==j.files){keep("unfinished");keep("afterUpdate")}doneText=(j.stop?"Stopped. Download again to continue. ":j.errors.length?"Finished with problems. ":"Finished. ")+`${j.done} of ${j.files} files saved`+(j.skipped?` (${j.skipped} already there)`:"");files.length?draw():($("sum").textContent=doneText,$("dl").disabled=true)}}
 loadState().then(()=>{applySettings();return showFolder()}).then(()=>api("state")).then(d=>{if(d){show(d);return poll()}}).then(carryOn).then(()=>{offerResume();return openShared()});
 $("ugo").onclick=async()=>{say();const old=$("utext").textContent;$("ugo").disabled=true;$("utext").textContent="Getting the update…";
