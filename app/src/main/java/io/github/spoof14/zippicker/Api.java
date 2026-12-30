@@ -243,7 +243,7 @@ class Api {
         }
         byte[] torrent = picker.torrentData();
         return new JSONObject().put("url", picker.url()).put("size", picker.zipSize())
-                .put("rar", picker.rarName()).put("solid", solid)
+                .put("rar", picker.rarName()).put("unlisted", picker.unlisted()).put("solid", solid)
                 .put("files", files).put("torrent", torrent == null ? null
                         : Base64.getEncoder().encodeToString(torrent));
     }

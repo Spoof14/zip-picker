@@ -48,7 +48,7 @@ class ZipIndex {
             end--;
         }
         if (end < 0) {
-            throw new PickerException("This isn't a ZIP file, or it's damaged. RARs only work in a torrent, and 7z doesn't work.");
+            throw new PickerException("This isn't a ZIP or RAR file, or it's damaged. 7z doesn't work.");
         }
         long indexSize = u32(tail, end + 12), indexStart = u32(tail, end + 16);
         long recordPos = tailStart + end;

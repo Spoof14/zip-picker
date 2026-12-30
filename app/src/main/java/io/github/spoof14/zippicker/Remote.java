@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 import java.util.regex.Matcher;
@@ -12,9 +13,16 @@ import java.util.regex.Pattern;
 /** A file on a web server, read in byte ranges. */
 class Remote {
     private static final Pattern RANGE = Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)");
+    /** The name in a header, which can be encoded, in quotes or neither. */
+    private static final Pattern NAME = Pattern.compile("(?i)filename(?:\\*=[^']*'[^']*'([^;\\s]+)"
+            + "|=\"([^\"]+)\"|=([^;\"\\s]+))");
     private static final int MAX_RETRIES = 8;
 
     final String url;
+    /** The file's name, as far as the server or the link tells. */
+    String name = "";
+    /** The first few bytes. */
+    final byte[] start;
     private volatile long size = -1;
 
     Remote(String url) throws IOException {
@@ -22,7 +30,33 @@ class Remote {
             throw new PickerException("The link must start with http:// or https://");
         }
         this.url = url;
-        open(0, 0).disconnect();
+        HttpURLConnection c = open(0, 7);
+        try (InputStream in = c.getInputStream()) {
+            start = new byte[(int) Math.min(8, size)];
+            for (int at = 0, n; at < start.length; at += n) {
+                n = in.read(start, at, start.length - at);
+                if (n < 0) throw new IOException("the connection was cut off");
+            }
+            name = name(c);
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static String name(HttpURLConnection c) {
+        String header = c.getHeaderField("Content-Disposition"), name = c.getURL().getPath();
+        Matcher m = NAME.matcher(header == null ? "" : header);
+        boolean plain = m.find() && m.group(1) == null;
+        if (m.reset().find()) name = m.group(1) != null ? m.group(1) : m.group(2) != null ? m.group(2) : m.group(3);
+        if (!plain) {
+            try {
+                name = URLDecoder.decode(name.replace("+", "%2B"), "UTF-8");
+            } catch (IOException | IllegalArgumentException ignored) {
+                // Then it's fine as it is.
+            }
+        }
+        name = name.substring(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1).trim();
+        return name.isEmpty() ? "file" : name;
     }
 
     long size() {

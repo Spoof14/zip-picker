@@ -35,7 +35,7 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /** An opened torrent. Connects to other people only while it is being opened or downloaded. */
-class Torrent {
+class Torrent implements Rar.Host {
     private static final int MAX_FILE = 20 << 20, METADATA_SECONDS = 90;
 
     /** The state of the last session, with addresses that make finding peers faster next time. */
@@ -365,41 +365,6 @@ class Torrent {
         }
     }
 
-    /** An opened RAR in this torrent. */
-    static class Inside {
-        final String name;
-        final List<ZipIndex.Entry> volumes;
-        /** Holds the needed parts of the RAR until its files are unpacked. */
-        final File work;
-        List<Rar.Item> items;
-        /** For each volume, the pieces that were needed to list its files. */
-        final List<Set<Integer>> seen = new ArrayList<>();
-        /** Whether the folder is needed later, to continue a download. */
-        volatile boolean keep;
-
-        Inside(List<ZipIndex.Entry> volumes, File work) {
-            this.volumes = volumes;
-            this.work = work;
-            name = volumes.get(0).name;
-            keep = work.exists();
-            for (int i = 0; i < volumes.size(); i++) seen.add(new TreeSet<>());
-        }
-
-        /** The same RAR, with its needed parts in another folder. */
-        Inside movedTo(File folder) {
-            Inside in = new Inside(volumes, folder);
-            in.items = items;
-            for (int i = 0; i < seen.size(); i++) in.seen.get(i).addAll(seen.get(i));
-            return in;
-        }
-
-        long size() {
-            long size = 0;
-            for (ZipIndex.Entry e : volumes) size += e.size;
-            return size;
-        }
-    }
-
     private interface Reading {
         void from(Volumes v) throws IOException, InterruptedException;
     }
@@ -407,12 +372,12 @@ class Torrent {
     /** Reads the RAR's data from the work folder. Asks others for the pieces that aren't there. */
     private class Volumes implements Rar.Source {
         private final Picker.Job j;
-        private final Inside in;
+        private final Rar.Opened in;
         private final TorrentHandle h;
         private final RandomAccessFile[] open;
         private final BitSet have = new BitSet();
 
-        Volumes(Picker.Job j, Inside in, TorrentHandle h) {
+        Volumes(Picker.Job j, Rar.Opened in, TorrentHandle h) {
             this.j = j;
             this.in = in;
             this.h = h;
@@ -472,12 +437,12 @@ class Torrent {
         }
     }
 
-    private static File volume(Inside in, int number) {
+    private static File volume(Rar.Opened in, int number) {
         return new File(in.work, number + 1 + ".rar");
     }
 
     /** The pieces with some data of a volume, given as its number, start and end. */
-    private List<Integer> pieces(Inside in, long[] range) {
+    private List<Integer> pieces(Rar.Opened in, long[] range) {
         long start = files.fileOffset((int) in.volumes.get((int) range[0]).offset);
         List<Integer> pieces = new ArrayList<>();
         if (range[2] == range[1]) return pieces;
@@ -489,7 +454,8 @@ class Torrent {
     }
 
     /** Finds out which files are in a RAR. Downloads only the pieces that tell about them. */
-    void look(Picker.Job j, Inside in) throws IOException {
+    @Override
+    public void look(Picker.Job j, Rar.Opened in) throws IOException {
         Set<Integer> pieces = new TreeSet<>();
         for (int i = 0; i < in.volumes.size(); i++) {
             // These are always needed, so asks for all of them at once.
@@ -504,7 +470,8 @@ class Torrent {
     }
 
     /** Downloads the parts of a RAR that some of its files need, and unpacks these files. */
-    void download(Picker.Job j, Inside in, List<ZipIndex.Entry> todo) throws IOException {
+    @Override
+    public void download(Picker.Job j, Rar.Opened in, List<ZipIndex.Entry> todo) throws IOException {
         Set<ZipIndex.Entry> wanted = new HashSet<>(todo);
         List<List<Rar.Item>> groups = Rar.groups(in.items, wanted);
         Set<Integer> pieces = new TreeSet<>();
@@ -517,27 +484,12 @@ class Torrent {
                 }
             }
         }
-        inside(j, in, pieces, v -> Rar.unpack(v, groups, wanted, v::ready, () -> j.stop, new Rar.Save() {
-            @Override
-            public void file(Rar.Item e, Rar.Data data) throws IOException {
-                j.active.add(e.name);
-                try {
-                    Picker.save(j, e, data);
-                    j.done.incrementAndGet();
-                } finally {
-                    j.active.remove(e.name);
-                }
-            }
-
-            @Override
-            public void failed(Rar.Item e, String why) {
-                j.errors.add(e.name.substring(e.name.lastIndexOf('/') + 1) + ": " + why);
-            }
-        }));
+        inside(j, in, pieces, v -> Rar.unpack(v, groups, wanted, v::ready, () -> j.stop,
+                new Picker.Saver(j)));
     }
 
     /** Reads from a RAR on another thread, while this one keeps the download going. */
-    private void inside(Picker.Job j, Inside in, Set<Integer> pieces, Reading use) throws IOException {
+    private void inside(Picker.Job j, Rar.Opened in, Set<Integer> pieces, Reading use) throws IOException {
         Files.createDirectories(in.work.toPath());
         j.phase = "Connecting";
         session(s -> {

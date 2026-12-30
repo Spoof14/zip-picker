@@ -11,6 +11,7 @@ import com.github.junrar.rarfile.FileHeader;
 import com.github.junrar.volume.Volume;
 import com.github.junrar.volume.VolumeManager;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
@@ -38,6 +40,50 @@ class Rar {
 
         /** Waits for the data if it isn't there yet. */
         void read(int volume, long at, byte[] buf, int offset, int length) throws IOException;
+    }
+
+    /** What can open RARs: a torrent or a web server. */
+    interface Host {
+        /** Finds out which files are in a RAR, reading only what tells about them. */
+        void look(Picker.Job j, Opened in) throws IOException;
+
+        /** Downloads the parts of a RAR that some of its files need, and unpacks these files. */
+        void download(Picker.Job j, Opened in, List<ZipIndex.Entry> todo) throws IOException;
+    }
+
+    /** An opened RAR. */
+    static class Opened {
+        final String name;
+        final List<ZipIndex.Entry> volumes;
+        /** Holds the needed parts of the RAR until its files are unpacked. */
+        final File work;
+        List<Item> items;
+        /** In a torrent, for each volume, the pieces that were needed to list its files. */
+        final List<Set<Integer>> seen = new ArrayList<>();
+        /** Whether the folder is needed later, to continue a download. */
+        volatile boolean keep;
+
+        Opened(List<ZipIndex.Entry> volumes, File work) {
+            this.volumes = volumes;
+            this.work = work;
+            name = volumes.get(0).name;
+            keep = work.exists();
+            for (int i = 0; i < volumes.size(); i++) seen.add(new TreeSet<>());
+        }
+
+        /** The same RAR, with its needed parts in another folder. */
+        Opened movedTo(File folder) {
+            Opened in = new Opened(volumes, folder);
+            in.items = items;
+            for (int i = 0; i < seen.size(); i++) in.seen.get(i).addAll(seen.get(i));
+            return in;
+        }
+
+        long size() {
+            long size = 0;
+            for (ZipIndex.Entry e : volumes) size += e.size;
+            return size;
+        }
     }
 
     static class Item extends ZipIndex.Entry {
@@ -84,7 +130,7 @@ class Rar {
         return m.matches() ? m.group(1).toLowerCase(Locale.ROOT) + "/" : null;
     }
 
-    private static int number(String name) {
+    static int number(String name) {
         Matcher m = PART.matcher(name);
         if (m.matches()) return m.group(2).length() > 6 ? -1 : Integer.parseInt(m.group(2)) - 1;
         m = OLD.matcher(name);

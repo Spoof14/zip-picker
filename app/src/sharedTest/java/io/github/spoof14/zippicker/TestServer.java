@@ -9,13 +9,14 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-/** Serves one ZIP in ranges, and cuts long responses short to imitate a bad connection. */
+/** Serves one ZIP or several files in ranges, and cuts long responses short to imitate a bad connection. */
 class TestServer implements AutoCloseable {
     static final byte[] RAW = new byte[700_000];
     static final byte[] TEXT = "hello world\n".repeat(200_000).getBytes(StandardCharsets.UTF_8);
@@ -25,7 +26,8 @@ class TestServer implements AutoCloseable {
     }
 
     private final ServerSocket socket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
-    private final byte[] zip;
+    private final byte[] only;
+    private final Map<String, byte[]> files;
     /** Responses are cut to this many bytes, and slowed down to one 64 KB block per delay. */
     volatile int cut = 300_000, delay;
     volatile boolean gone;
@@ -33,7 +35,17 @@ class TestServer implements AutoCloseable {
     final AtomicInteger open = new AtomicInteger(), mostOpen = new AtomicInteger();
 
     TestServer(byte[] zip) throws IOException {
-        this.zip = zip;
+        this(zip, null);
+    }
+
+    /** @param files by path, instead of one ZIP at every path */
+    TestServer(Map<String, byte[]> files) throws IOException {
+        this(null, files);
+    }
+
+    private TestServer(byte[] only, Map<String, byte[]> files) throws IOException {
+        this.only = only;
+        this.files = files;
         Thread t = new Thread(() -> {
             while (!socket.isClosed()) {
                 try {
@@ -90,6 +102,7 @@ class TestServer implements AutoCloseable {
             if (line.toLowerCase().startsWith("range: bytes=")) range = line.substring(13);
         }
         OutputStream out = s.getOutputStream();
+        byte[] zip = files == null ? only : files.get(path);
         String end = "Connection: close\r\n\r\n";
         if (gone || path.equals("/gone")) {
             write(out, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n" + end);
@@ -99,6 +112,8 @@ class TestServer implements AutoCloseable {
             write(out, "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 0\r\n" + end);
         } else if (path.equals("/moved")) {
             write(out, "HTTP/1.1 302 Found\r\nLocation: /x.zip\r\nContent-Length: 0\r\n" + end);
+        } else if (zip == null) {
+            write(out, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n" + end);
         } else if (range.isEmpty()) {
             write(out, "HTTP/1.1 200 OK\r\nContent-Length: " + zip.length + "\r\n" + end);
             out.write(zip);
@@ -106,7 +121,8 @@ class TestServer implements AutoCloseable {
             String[] r = range.split("-");
             int from = Integer.parseInt(r[0]), to = Integer.parseInt(r[1]), n = to - from + 1;
             write(out, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes " + from + "-" + to + "/"
-                    + zip.length + "\r\nContent-Length: " + n + "\r\n" + end);
+                    + zip.length + (path.startsWith("/id") ? "\r\nContent-Disposition: attachment; "
+                    + "filename=\"" + path.substring(3) + " file.rar\"" : "") + "\r\nContent-Length: " + n + "\r\n" + end);
             for (int at = 0, stop = Math.min(n, cut); at < stop; at += 65_536) {
                 int block = Math.min(65_536, stop - at);
                 out.write(zip, from + at, block);

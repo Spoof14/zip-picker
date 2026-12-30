@@ -1,12 +1,12 @@
 # Zip Picker
 
-An app for Android and Windows that downloads only the files you want from a ZIP on the web, a torrent, or a RAR in a torrent, without downloading all of it.
+An app for Android and Windows that downloads only the files you want from a ZIP or RAR on the web or a torrent, without downloading all of it.
 
 **[Download the latest APK](https://github.com/Spoof14/zip-picker/releases/latest/download/zip-picker.apk)** (made for Android 14 or newer; it also installs on Android 10 to 13, but isn't tested there)
 
 **[Download for Windows](https://github.com/Spoof14/zip-picker/releases/latest/download/zip-picker-windows.zip)** (64-bit). Unzip it and run `ZipPicker.exe`: Zip Picker opens in your browser. Keep its black window open while you use it, and close that window to quit. The first time, Windows may warn about an unknown publisher.
 
-1. Paste a direct link to a ZIP file, a magnet link, or a link to a `.torrent` file, and tap **Open**. You can also open a `.torrent` file.
+1. Paste a direct link to a ZIP or RAR file, a magnet link, or a link to a `.torrent` file, and tap **Open**. You can also open a `.torrent` file.
 2. Tick files or folders, then tap **Download**.
 3. Find them in `Download/ZipPicker`, or `Downloads\ZipPicker` on Windows.
 
@@ -28,19 +28,21 @@ The app doesn't upload your files to others, unless you turn on **Share torrents
 
 Files next to each other in a torrent share some data. What belongs to files you didn't choose is kept in a small hidden file that ends in `.parts`, which **Check** needs. You can delete it when you're done.
 
-### RARs in a torrent
+## RARs
 
-Tap **See files inside** next to a RAR to choose from the files in it. They are saved as normal files: the RAR itself isn't, and there is nothing to unpack. RARs that are split over several files (`.part1.rar` or `.r00`) work too, from their first part.
+Open a direct link to a RAR, or tap **See files inside** next to a RAR in a torrent, to choose from the files in it. They are saved as normal files: the RAR itself isn't, and there is nothing to unpack.
+
+RARs that are split over several files (`.part1.rar` or `.r00`) work too. In a torrent, open the first part. On the web, open the link to any part, or to the `.rar` if the others end in `.r00` and so on: the app looks for the other parts at the links they would have. If it doesn't find them, paste the links to all parts at once.
 
 - Only the parts of the RAR that your files need are downloaded. Many RARs are *solid*, which means packed as one block. Then everything before a file is needed as well, and the app says so.
-- Listing the files takes one piece of the torrent for almost every file or part, so it can take a while.
+- Listing the files takes one request to the server, or one piece of the torrent, for almost every file, so it can take a while.
 - During a download, the needed parts are in a folder that ends in `.part`. The app deletes it when your files are done. You need room for both.
 - RARs with a password don't work. Some need more memory for unpacking than a phone or tablet allows, and their files are then shown as not supported.
 
 ## Limits
 
 - The server must support partial downloads (HTTP range requests).
-- RARs only work in a torrent, not from a web link. 7z, password-protected ZIPs, and compression other than Deflate aren't supported.
+- 7z, password-protected ZIPs, and compression other than Deflate aren't supported.
 - Versions up to 1.0.3 were signed with temporary keys. Uninstall them once before installing a newer version. Your downloaded files stay.
 
 ## Development

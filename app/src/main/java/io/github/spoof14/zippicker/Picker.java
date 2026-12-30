@@ -37,7 +37,7 @@ import java.util.zip.InflaterInputStream;
 import java.util.zip.ZipException;
 
 /**
- * The opened ZIP, torrent or RAR in a torrent, and the current download. Has no Android code, so it
+ * The opened ZIP, torrent or RAR, and the current download. Has no Android code, so it
  * runs in plain unit tests.
  */
 class Picker {
@@ -86,7 +86,8 @@ class Picker {
 
         /** How many files and connections run at once. Can change during the download. */
         private int lanes;
-        private final ThreadPoolExecutor fileThreads, network;
+        private final ThreadPoolExecutor fileThreads;
+        final ThreadPoolExecutor network;
         private final Pieces pieces;
 
         Job(File root, boolean flat, boolean wifiOnly, int connections) {
@@ -100,7 +101,7 @@ class Picker {
         }
 
         /** Waits as long as needed to keep all connections together under the speed limit. */
-        private void slowDown(int bytes) {
+        void slowDown(int bytes) {
             long limit = speedLimit, wait;
             if (limit <= 0) return;
             synchronized (pieces) {
@@ -185,11 +186,12 @@ class Picker {
     }
 
     final File root;
-    /** Where the files come from. One of these is null. */
+    /** Where the files come from. All but one of these are null. */
     private Remote remote;
     private Torrent torrent;
-    /** The RAR in the torrent whose files are listed, or null. */
-    private Torrent.Inside rar;
+    private WebRar web;
+    /** The RAR in the torrent, or on the web, whose files are listed, or null. */
+    private Rar.Opened rar;
     private List<? extends ZipIndex.Entry> entries;
     private volatile Job job;
     /** Files that a check found damaged. They are downloaded again even if their size is right. */
@@ -208,11 +210,13 @@ class Picker {
     }
 
     synchronized String url() {
-        return torrent != null ? torrent.url : remote.url;
+        return torrent != null ? torrent.url : web != null ? web.url : remote.url;
     }
 
     synchronized long zipSize() {
-        return rar != null ? rar.size() : torrent != null ? torrent.size() : remote.size();
+        if (rar != null) return rar.size();
+        if (web != null) return web.volumes.stream().mapToLong(e -> e.size).sum();
+        return torrent != null ? torrent.size() : remote.size();
     }
 
     /** The RAR whose files are listed, or null. */
@@ -220,25 +224,34 @@ class Picker {
         return rar == null ? null : rar.name;
     }
 
+    /** Whether a RAR on the web is open, but its files aren't known yet. */
+    synchronized boolean unlisted() {
+        return web != null && rar == null;
+    }
+
     /** The files in the list that can be looked into, each with all of its volumes. */
     synchronized Map<ZipIndex.Entry, List<ZipIndex.Entry>> rars() {
         return torrent == null || rar != null ? new HashMap<>() : Rar.find(torrent.entries);
     }
 
-    /** Replaces the list with the files in a RAR, once these are known. */
+    /**
+     * Replaces the list with the files in a RAR, once these are known.
+     *
+     * @param id which file of the torrent it is. Means nothing for a RAR on the web.
+     */
     synchronized void look(int id, Options options) throws IOException {
         requireIdle();
-        List<ZipIndex.Entry> volumes = rars().get(entries.get(id));
+        List<ZipIndex.Entry> volumes = web != null ? web.volumes : rars().get(entries.get(id));
         if (volumes == null) throw new PickerException("This isn't the first part of a RAR.");
         Job j = new Job(options.folder == null ? root : options.folder, options.flat, options.wifiOnly, 1);
         j.looking = true;
         j.speedLimit = options.speedLimit;
         j.share = options.share;
-        Torrent t = torrent;
-        Torrent.Inside in = new Torrent.Inside(volumes, workFolder(j, volumes));
+        Rar.Host host = web != null ? web : torrent;
+        Rar.Opened in = new Rar.Opened(volumes, workFolder(j, volumes));
         job = j;
         new Thread(() -> run(j, () -> {
-            t.look(j, in);
+            host.look(j, in);
             synchronized (this) {
                 if (in.items == null) {
                     cleanUp(in);
@@ -259,11 +272,11 @@ class Picker {
     /** Goes back from a RAR to the torrent it is in. */
     synchronized void leave() throws PickerException {
         requireIdle();
-        if (rar == null) return;
-        use(null, torrent);
+        if (rar == null || torrent == null) return;
+        use(torrent);
     }
 
-    private static void cleanUp(Torrent.Inside in) {
+    private static void cleanUp(Rar.Opened in) {
         if (in != null && !in.keep) delete(in.work);
     }
 
@@ -274,7 +287,7 @@ class Picker {
     }
 
     /** Saves a file that is unpacked from a RAR. */
-    static void save(Job j, ZipIndex.Entry e, Rar.Data data) throws IOException {
+    private static void save(Job j, ZipIndex.Entry e, Rar.Data data) throws IOException {
         File target = j.target(e), part = j.partFile(e);
         Files.createDirectories(target.getParentFile().toPath());
         try (OutputStream out = new BufferedOutputStream(new FileOutputStream(part), 1 << 16)) {
@@ -286,6 +299,31 @@ class Picker {
             throw ex;
         }
         Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /** Counts and saves the files that are unpacked from a RAR. */
+    static class Saver implements Rar.Save {
+        private final Job j;
+
+        Saver(Job j) {
+            this.j = j;
+        }
+
+        @Override
+        public void file(Rar.Item e, Rar.Data data) throws IOException {
+            j.active.add(e.name);
+            try {
+                save(j, e, data);
+                j.done.incrementAndGet();
+            } finally {
+                j.active.remove(e.name);
+            }
+        }
+
+        @Override
+        public void failed(Rar.Item e, String why) {
+            j.errors.add(shortName(e) + ": " + why);
+        }
     }
 
     /** The contents of the .torrent file, or null for a ZIP. */
@@ -304,38 +342,49 @@ class Picker {
         requireIdle();
         String url = typed.trim();
         if (torrentData != null) {
-            use(null, new Torrent(url, torrentData));
+            use(new Torrent(url, torrentData));
         } else if (Torrent.isMagnet(url)) {
-            use(null, Torrent.fromMagnet(url));
+            use(Torrent.fromMagnet(url));
         } else {
             Remote r = null;
+            WebRar w = null;
             List<ZipIndex.Entry> list = null;
             Torrent t = null;
+            String[] links = url.split("\\s+");
             try {
-                r = new Remote(url);
-                list = ZipIndex.read(r);
+                r = new Remote(links[0]);
+                if (WebRar.isRar(r)) {
+                    w = new WebRar(url, r, links);
+                } else if (links.length > 1) {
+                    throw new PickerException("Only a RAR can have several links.");
+                } else {
+                    list = ZipIndex.read(r);
+                }
             } catch (LinkException e) {
                 throw e;
             } catch (PickerException e) {
-                if (url.matches("(?i)https?://.+")) t = Torrent.fromLink(url);
+                if (w == null && links.length == 1 && url.matches("(?i)https?://.+")
+                        && (r == null || !WebRar.isRar(r))) t = Torrent.fromLink(url);
                 if (t == null) throw e;
             }
-            if (t != null) use(null, t);
-            else use(r, null, list);
+            if (t != null) use(t);
+            else if (w != null) use(null, null, w, new ArrayList<>());
+            else use(r, null, null, list);
         }
     }
 
-    private void use(Remote r, Torrent t) throws PickerException {
-        use(r, t, t.entries);
+    private void use(Torrent t) throws PickerException {
+        use(null, t, null, t.entries);
     }
 
-    private void use(Remote r, Torrent t, List<ZipIndex.Entry> list) throws PickerException {
+    private void use(Remote r, Torrent t, WebRar w, List<ZipIndex.Entry> list) throws PickerException {
         synchronized (this) {
             requireIdle();
             cleanUp(rar);
             rar = null;
             remote = r;
             torrent = t;
+            web = w;
             entries = list;
             job = null;
             damaged.clear();
@@ -382,7 +431,7 @@ class Picker {
         // Compressed files need room for both forms while they are unpacked.
         temporary.sort(Collections.reverseOrder());
         for (long t : temporary.subList(0, Math.min(j.lanes, temporary.size()))) need += t;
-        Torrent.Inside in = rar;
+        Rar.Opened in = rar;
         File work = in == null ? null : workFolder(j, in.volumes);
         if (in != null && !work.exists()) {
             for (List<Rar.Item> group : Rar.groups(in.items, new HashSet<>(todo))) {
@@ -405,10 +454,10 @@ class Picker {
                 if (damaged.contains(j.target(e))) j.partFile(e).createNewFile();
             }
             job = j;
-            Torrent t = torrent;
-            Torrent.Inside from = in;
+            Rar.Host host = web != null ? web : torrent;
+            Rar.Opened from = in;
             new Thread(() -> run(j, () -> {
-                if (!todo.isEmpty()) t.download(j, from, todo);
+                if (!todo.isEmpty()) host.download(j, from, todo);
                 if (j.stop) return;
                 for (ZipIndex.Entry e : todo) if (!j.partFile(e).exists()) damaged.remove(j.target(e));
                 delete(from.work);
