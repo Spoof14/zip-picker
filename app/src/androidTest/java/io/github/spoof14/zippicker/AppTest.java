@@ -89,6 +89,28 @@ public class AppTest {
     }
 
     @Test
+    public void savesAFileFromInsideARar() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        File root = MainActivity.PICKER.root, saved = new File(root, "media");
+        try (TestSeeder seeder = TestSeeder.rars(new File(context.getCacheDir(), "shared"))) {
+            app = ActivityScenario.launch(new Intent(context, MainActivity.class)
+                    .setAction(Intent.ACTION_VIEW).setData(Uri.parse(seeder.magnet)));
+            waitFor("zipUrl=='" + seeder.magnet + "' && files.length==5");
+            js("document.querySelector('[aria-label=\"See files inside split.part1.rar\"]').click()");
+            waitFor("rar.endsWith('split.part1.rar') && files.length==6 && !running");
+            js("sel.add(files.findIndex(f=>f.name=='media/2.bin'));draw();$('dl').click()");
+            waitFor("$('sum').textContent.startsWith('Finished. 1 of 1')");
+        }
+        assertArrayEquals(TestSeeder.inRar("media/2.bin"),
+                Files.readAllBytes(new File(saved, "2.bin").toPath()));
+        assertArrayEquals(new String[]{"2.bin"}, saved.list());
+        // The parts of the RAR are gone.
+        assertArrayEquals(new String[0], root.list((dir, name) -> name.endsWith(".part")));
+        app.close();
+        assertTrue(new File(saved, "2.bin").delete()); // The next run starts over.
+    }
+
+    @Test
     public void opensASharedLink() throws Exception {
         try (TestServer server = new TestServer(TestServer.sampleZip())) {
             Intent share = new Intent(ApplicationProvider.getApplicationContext(), MainActivity.class)

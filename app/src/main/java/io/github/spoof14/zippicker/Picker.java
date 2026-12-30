@@ -1,5 +1,6 @@
 package io.github.spoof14.zippicker;
 
+import java.io.BufferedOutputStream;
 import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
@@ -36,8 +37,8 @@ import java.util.zip.InflaterInputStream;
 import java.util.zip.ZipException;
 
 /**
- * The opened ZIP or torrent and the current download. Has no Android code, so it runs in plain unit
- * tests.
+ * The opened ZIP, torrent or RAR in a torrent, and the current download. Has no Android code, so it
+ * runs in plain unit tests.
  */
 class Picker {
     /** What the user chose in the settings. */
@@ -62,6 +63,10 @@ class Picker {
         final boolean flat;
         /** Checks files that are already saved, instead of downloading. Done then counts good files. */
         boolean checking;
+        /** Finds out what is in a RAR, instead of downloading. */
+        boolean looking;
+        /** Some files were only checked by size, because the RAR has no usual checksum for them. */
+        volatile boolean sizeOnly;
         /** What a check found, as positions in the list of files. */
         final List<Integer> damaged = new CopyOnWriteArrayList<>(), missing = new ArrayList<>();
         volatile boolean wifiOnly;
@@ -183,7 +188,9 @@ class Picker {
     /** Where the files come from. One of these is null. */
     private Remote remote;
     private Torrent torrent;
-    private List<ZipIndex.Entry> entries;
+    /** The RAR in the torrent whose files are listed, or null. */
+    private Torrent.Inside rar;
+    private List<? extends ZipIndex.Entry> entries;
     private volatile Job job;
     /** Files that a check found damaged. They are downloaded again even if their size is right. */
     private final Set<File> damaged = ConcurrentHashMap.newKeySet();
@@ -196,7 +203,7 @@ class Picker {
         return job;
     }
 
-    synchronized List<ZipIndex.Entry> entries() {
+    synchronized List<? extends ZipIndex.Entry> entries() {
         return entries;
     }
 
@@ -205,7 +212,80 @@ class Picker {
     }
 
     synchronized long zipSize() {
-        return torrent != null ? torrent.size() : remote.size();
+        return rar != null ? rar.size() : torrent != null ? torrent.size() : remote.size();
+    }
+
+    /** The RAR whose files are listed, or null. */
+    synchronized String rarName() {
+        return rar == null ? null : rar.name;
+    }
+
+    /** The files in the list that can be looked into, each with all of its volumes. */
+    synchronized Map<ZipIndex.Entry, List<ZipIndex.Entry>> rars() {
+        return torrent == null || rar != null ? new HashMap<>() : Rar.find(torrent.entries);
+    }
+
+    /** Replaces the list with the files in a RAR, once these are known. */
+    synchronized void look(int id, Options options) throws IOException {
+        requireIdle();
+        List<ZipIndex.Entry> volumes = rars().get(entries.get(id));
+        if (volumes == null) throw new PickerException("This isn't the first part of a RAR.");
+        Job j = new Job(options.folder == null ? root : options.folder, options.flat, options.wifiOnly, 1);
+        j.looking = true;
+        j.speedLimit = options.speedLimit;
+        j.share = options.share;
+        Torrent t = torrent;
+        Torrent.Inside in = new Torrent.Inside(volumes, workFolder(j, volumes));
+        job = j;
+        new Thread(() -> run(j, () -> {
+            t.look(j, in);
+            synchronized (this) {
+                if (in.items == null) {
+                    cleanUp(in);
+                    return;
+                }
+                rar = in;
+                entries = in.items;
+                damaged.clear();
+            }
+        }), "look").start();
+    }
+
+    private static File workFolder(Job j, List<ZipIndex.Entry> volumes) throws PickerException {
+        ZipIndex.Entry first = volumes.get(0);
+        return safePath(j.root, String.format(Locale.ROOT, "%s.%08x.part", shortName(first), first.crc));
+    }
+
+    /** Goes back from a RAR to the torrent it is in. */
+    synchronized void leave() throws PickerException {
+        requireIdle();
+        if (rar == null) return;
+        use(null, torrent);
+    }
+
+    private static void cleanUp(Torrent.Inside in) {
+        if (in != null && !in.keep) delete(in.work);
+    }
+
+    private static void delete(File folder) {
+        File[] all = folder.listFiles();
+        if (all != null) for (File f : all) delete(f);
+        folder.delete();
+    }
+
+    /** Saves a file that is unpacked from a RAR. */
+    static void save(Job j, ZipIndex.Entry e, Rar.Data data) throws IOException {
+        File target = j.target(e), part = j.partFile(e);
+        Files.createDirectories(target.getParentFile().toPath());
+        try (OutputStream out = new BufferedOutputStream(new FileOutputStream(part), 1 << 16)) {
+            data.writeTo(out);
+        } catch (IOException | RuntimeException | OutOfMemoryError ex) {
+            part.delete();
+            // An older copy that a check found damaged stays marked as unfinished.
+            if (target.exists()) part.createNewFile();
+            throw ex;
+        }
+        Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
     }
 
     /** The contents of the .torrent file, or null for a ZIP. */
@@ -252,6 +332,8 @@ class Picker {
     private void use(Remote r, Torrent t, List<ZipIndex.Entry> list) throws PickerException {
         synchronized (this) {
             requireIdle();
+            cleanUp(rar);
+            rar = null;
             remote = r;
             torrent = t;
             entries = list;
@@ -271,17 +353,22 @@ class Picker {
         j.paused = paused;
         j.speedLimit = options.speedLimit;
         j.share = options.share;
+        // Files directly in a torrent are checked and continued by the torrent itself.
+        boolean direct = torrent != null && rar == null;
         for (int id : ids) {
             ZipIndex.Entry e = entries.get(id);
             j.files++;
-            if (torrent == null && have(j, e)) {
+            if (!direct && have(j, e)) {
                 j.skipped++;
+            } else if (rar != null && !e.supported()) {
+                j.errors.add(shortName(e) + ": " + ((Rar.Item) e).problem());
             } else if (!paths.add(j.target(e).getPath().toLowerCase(Locale.ROOT))) {
                 j.errors.add(shortName(e) + ": Another chosen file has the same name.");
             } else {
                 todo.add(e);
                 // A torrent's unfinished files can have gaps, so their length says little.
-                need += e.size - (j.target(e).isFile() && torrent != null ? e.size : j.partFile(e).length());
+                need += e.size - (j.target(e).isFile() && direct ? e.size
+                        : rar != null ? 0 : j.partFile(e).length());
                 if (e.method != 0) temporary.add(e.packed);
                 j.total += e.packed;
             }
@@ -295,10 +382,38 @@ class Picker {
         // Compressed files need room for both forms while they are unpacked.
         temporary.sort(Collections.reverseOrder());
         for (long t : temporary.subList(0, Math.min(j.lanes, temporary.size()))) need += t;
+        Torrent.Inside in = rar;
+        File work = in == null ? null : workFolder(j, in.volumes);
+        if (in != null && !work.exists()) {
+            for (List<Rar.Item> group : Rar.groups(in.items, new HashSet<>(todo))) {
+                for (Rar.Item e : group) need += e.packed;
+            }
+        }
         long free = folder.getUsableSpace();
         if (need > free) {
             throw new PickerException(String.format(Locale.US, "Not enough space: these files need "
                     + "%.1f GB and %.1f GB is free.", need / 1e9, free / 1e9));
+        }
+        if (in != null) {
+            if (!work.equals(in.work)) {
+                cleanUp(in);
+                rar = in = in.movedTo(work);
+            }
+            in.keep = true;
+            for (ZipIndex.Entry e : todo) {
+                // As below.
+                if (damaged.contains(j.target(e))) j.partFile(e).createNewFile();
+            }
+            job = j;
+            Torrent t = torrent;
+            Torrent.Inside from = in;
+            new Thread(() -> run(j, () -> {
+                if (!todo.isEmpty()) t.download(j, from, todo);
+                if (j.stop) return;
+                for (ZipIndex.Entry e : todo) if (!j.partFile(e).exists()) damaged.remove(j.target(e));
+                delete(from.work);
+            }), "download").start();
+            return;
         }
         if (torrent != null) {
             job = j;
@@ -347,10 +462,10 @@ class Picker {
             }
         }
         if (j.files == 0) {
-            throw new PickerException("None of this ZIP's files are in " + j.root + " yet.");
+            throw new PickerException("None of these files are in " + j.root + " yet.");
         }
         job = j;
-        if (torrent != null) {
+        if (torrent != null && rar == null) {
             Torrent t = torrent;
             new Thread(() -> run(j, () -> t.check(j, todo, (e, problem) -> {
                 if (problem == null) {
@@ -383,6 +498,11 @@ class Picker {
         if (length != e.size) {
             count(j, length);
             return wrongSize(length, e.size);
+        }
+        if (!e.checksum) {
+            j.sizeOnly = true;
+            count(j, length);
+            return null;
         }
         CRC32 crc = new CRC32();
         try (InputStream in = new FileInputStream(f)) {

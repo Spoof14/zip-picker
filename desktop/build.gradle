@@ -27,6 +27,7 @@ dependencies {
     implementation "org.libtorrent4j:libtorrent4j:$torrent"
     natives "org.libtorrent4j:libtorrent4j-${windows ? 'windows' : 'linux'}:$torrent"
     implementation 'org.json:json:20240303' // Built into Android.
+    implementation 'com.github.junrar:junrar:8.1.2' // Also in the other build.gradle.
     testImplementation 'junit:junit:4.13.2'
 }
 

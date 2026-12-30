@@ -1,6 +1,6 @@
 # Zip Picker
 
-An app for Android and Windows that downloads only the files you want from a ZIP on the web or a torrent, without downloading all of it.
+An app for Android and Windows that downloads only the files you want from a ZIP on the web, a torrent, or a RAR in a torrent, without downloading all of it.
 
 **[Download the latest APK](https://github.com/Spoof14/zip-picker/releases/latest/download/zip-picker.apk)** (made for Android 14 or newer; it also installs on Android 10 to 13, but isn't tested there)
 
@@ -16,7 +16,7 @@ Several files, and several parts of large files, download at once. Downloads con
 
 Unfinished files end in `.part`. Keep them to continue later, or delete them if you don't want the file any more.
 
-Under **Settings** you can choose the folder, the number of connections, whether to keep the ZIP's folders, and (on Android) whether to wait for Wi-Fi. The number of connections and the Wi-Fi setting can also be changed during a download. On Android the folder is always inside `Download`.
+Under **Settings** you can choose the folder, the number of connections, whether to keep folders, and (on Android) whether to wait for Wi-Fi. The number of connections and the Wi-Fi setting can also be changed during a download. On Android the folder is always inside `Download`.
 
 If the app is closed during a download, it offers to continue next time. On Android you can also share a link from your browser to Zip Picker.
 
@@ -28,10 +28,19 @@ The app doesn't upload your files to others, unless you turn on **Share torrents
 
 Files next to each other in a torrent share some data. What belongs to files you didn't choose is kept in a small hidden file that ends in `.parts`, which **Check** needs. You can delete it when you're done.
 
+### RARs in a torrent
+
+Tap **See files inside** next to a RAR to choose from the files in it. They are saved as normal files: the RAR itself isn't, and there is nothing to unpack. RARs that are split over several files (`.part1.rar` or `.r00`) work too, from their first part.
+
+- Only the parts of the RAR that your files need are downloaded. Many RARs are *solid*, which means packed as one block. Then everything before a file is needed as well, and the app says so.
+- Listing the files takes one piece of the torrent for almost every file or part, so it can take a while.
+- During a download, the needed parts are in a folder that ends in `.part`. The app deletes it when your files are done. You need room for both.
+- RARs with a password don't work. Some need more memory for unpacking than a phone or tablet allows, and their files are then shown as not supported.
+
 ## Limits
 
 - The server must support partial downloads (HTTP range requests).
-- RAR, 7z, password-protected ZIPs, and compression other than Deflate aren't supported.
+- RARs only work in a torrent, not from a web link. 7z, password-protected ZIPs, and compression other than Deflate aren't supported.
 - Versions up to 1.0.3 were signed with temporary keys. Uninstall them once before installing a newer version. Your downloaded files stay.
 
 ## Development
@@ -46,4 +55,4 @@ Releases are signed with the key in the `SIGNING_KEY` repository secret (a base6
 
 ## Licenses
 
-Torrent support uses [libtorrent4j](https://github.com/aldenml/libtorrent4j) and [libtorrent](https://libtorrent.org). Their licenses are in [licenses.txt](app/src/main/assets/licenses.txt), which is part of the app.
+Torrent support uses [libtorrent4j](https://github.com/aldenml/libtorrent4j) and [libtorrent](https://libtorrent.org). RAR support uses [junrar](https://github.com/junrar/junrar), which may not be used to develop a RAR (WinRAR) compatible archiver, and [SLF4J](https://www.slf4j.org). Their licenses are in [licenses.txt](app/src/main/assets/licenses.txt), which is part of the app.

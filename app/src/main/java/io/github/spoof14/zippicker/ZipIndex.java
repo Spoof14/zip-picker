@@ -16,6 +16,8 @@ class ZipIndex {
         String name;
         int method, nameLength;
         boolean encrypted;
+        /** Whether crc is known. */
+        boolean checksum = true;
         long crc, packed, size, offset;
 
         boolean supported() {
@@ -46,7 +48,7 @@ class ZipIndex {
             end--;
         }
         if (end < 0) {
-            throw new PickerException("This isn't a ZIP file, or it's damaged. RAR and 7z don't work.");
+            throw new PickerException("This isn't a ZIP file, or it's damaged. RARs only work in a torrent, and 7z doesn't work.");
         }
         long indexSize = u32(tail, end + 12), indexStart = u32(tail, end + 16);
         long recordPos = tailStart + end;

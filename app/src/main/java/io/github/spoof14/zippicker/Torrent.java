@@ -28,6 +28,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -175,6 +176,9 @@ class Torrent {
                 settings.setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), false);
                 settings.setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(), false);
                 settings.stopTrackerTimeout(1);
+                // While looking inside a RAR, everything asked for so far is often complete. That
+                // is no reason to leave the people it came from.
+                settings.setBoolean(settings_pack.bool_types.close_redundant_connections.swigValue(), false);
                 // Others may still count a killed app as connected for a while. Tries again sooner
                 // than the usual minute.
                 settings.setInteger(settings_pack.int_types.min_reconnect_time.swigValue(), 10);
@@ -208,9 +212,7 @@ class Torrent {
         return j.root.toPath().relativize(f.toPath()).toString();
     }
 
-    /** Adds the torrent with only the given files. Those already there are checked first. */
-    private TorrentHandle add(SessionManager s, Picker.Job j, Iterable<ZipIndex.Entry> wanted,
-                              boolean offline) throws IOException {
+    private AddTorrentParams params(File folder) {
         AddTorrentParams p;
         try {
             p = isMagnet(url) ? AddTorrentParams.parseMagnetUri(url) : new AddTorrentParams();
@@ -219,7 +221,14 @@ class Torrent {
         }
         p.setTorrentInfo(info);
         p.setInfoHashes(info.infoHashes()); // A magnet link may have only one of two.
-        p.setSavePath(j.root.getPath());
+        p.setSavePath(folder.getPath());
+        return p;
+    }
+
+    /** Adds the torrent with only the given files. Those already there are checked first. */
+    private TorrentHandle add(SessionManager s, Picker.Job j, Iterable<ZipIndex.Entry> wanted,
+                              boolean offline) throws IOException {
+        AddTorrentParams p = params(j.root);
         Priority[] priorities = Priority.array(Priority.IGNORE, files.numFiles());
         // Every name is replaced, so that a torrent can't choose where its files go. Files that
         // aren't wanted are never created.
@@ -288,27 +297,12 @@ class Torrent {
         j.phase = "Connecting";
         try {
             session(s -> {
-                boolean share = j.share;
-                share(s, share);
+                share(s, j.share);
                 TorrentHandle h = add(s, j, wanted, false);
+                Settings settings = new Settings(s, h, j);
                 List<ZipIndex.Entry> left = new ArrayList<>(wanted);
-                boolean paused = false;
-                long limit = 0;
                 while (!j.stop) {
-                    if (paused != j.paused) {
-                        paused = j.paused;
-                        if (paused) h.pause();
-                        else h.resume();
-                    }
-                    if (share != j.share) {
-                        share = j.share;
-                        share(s, share);
-                    }
-                    if (limit != j.speedLimit) {
-                        limit = j.speedLimit;
-                        s.downloadRateLimit((int) Math.min(limit, Integer.MAX_VALUE));
-                        s.uploadRateLimit((int) Math.min(limit, Integer.MAX_VALUE));
-                    }
+                    settings.apply();
                     TorrentStatus status = h.status();
                     failOnError(status);
                     if (checking(status)) {
@@ -336,6 +330,276 @@ class Torrent {
                 if (part.exists()) Files.move(part.toPath(), j.target(e).toPath());
             }
         }
+    }
+
+    /** Applies what the user changes during a download. */
+    private static class Settings {
+        private final SessionManager s;
+        private final TorrentHandle h;
+        private final Picker.Job j;
+        private boolean share, paused;
+        private long limit;
+
+        Settings(SessionManager s, TorrentHandle h, Picker.Job j) {
+            this.s = s;
+            this.h = h;
+            this.j = j;
+            share = j.share;
+        }
+
+        void apply() {
+            if (paused != j.paused) {
+                paused = j.paused;
+                if (paused) h.pause();
+                else h.resume();
+            }
+            if (share != j.share) {
+                share = j.share;
+                share(s, share);
+            }
+            if (limit != j.speedLimit) {
+                limit = j.speedLimit;
+                s.downloadRateLimit((int) Math.min(limit, Integer.MAX_VALUE));
+                s.uploadRateLimit((int) Math.min(limit, Integer.MAX_VALUE));
+            }
+        }
+    }
+
+    /** An opened RAR in this torrent. */
+    static class Inside {
+        final String name;
+        final List<ZipIndex.Entry> volumes;
+        /** Holds the needed parts of the RAR until its files are unpacked. */
+        final File work;
+        List<Rar.Item> items;
+        /** For each volume, the pieces that were needed to list its files. */
+        final List<Set<Integer>> seen = new ArrayList<>();
+        /** Whether the folder is needed later, to continue a download. */
+        volatile boolean keep;
+
+        Inside(List<ZipIndex.Entry> volumes, File work) {
+            this.volumes = volumes;
+            this.work = work;
+            name = volumes.get(0).name;
+            keep = work.exists();
+            for (int i = 0; i < volumes.size(); i++) seen.add(new TreeSet<>());
+        }
+
+        /** The same RAR, with its needed parts in another folder. */
+        Inside movedTo(File folder) {
+            Inside in = new Inside(volumes, folder);
+            in.items = items;
+            for (int i = 0; i < seen.size(); i++) in.seen.get(i).addAll(seen.get(i));
+            return in;
+        }
+
+        long size() {
+            long size = 0;
+            for (ZipIndex.Entry e : volumes) size += e.size;
+            return size;
+        }
+    }
+
+    private interface Reading {
+        void from(Volumes v) throws IOException, InterruptedException;
+    }
+
+    /** Reads the RAR's data from the work folder. Asks others for the pieces that aren't there. */
+    private class Volumes implements Rar.Source {
+        private final Picker.Job j;
+        private final Inside in;
+        private final TorrentHandle h;
+        private final RandomAccessFile[] open;
+        private final BitSet have = new BitSet();
+
+        Volumes(Picker.Job j, Inside in, TorrentHandle h) {
+            this.j = j;
+            this.in = in;
+            this.h = h;
+            open = new RandomAccessFile[in.volumes.size()];
+        }
+
+        @Override
+        public int volumes() {
+            return open.length;
+        }
+
+        @Override
+        public long size(int volume) {
+            return in.volumes.get(volume).size;
+        }
+
+        boolean have(int piece) {
+            if (!have.get(piece) && h.havePiece(piece)) have.set(piece);
+            return have.get(piece);
+        }
+
+        boolean ready(Rar.Item e) {
+            for (long[] range : e.ranges) {
+                for (int p : pieces(in, range)) if (!have(p)) return false;
+            }
+            return true;
+        }
+
+        @Override
+        public void read(int volume, long at, byte[] buf, int offset, int length) throws IOException {
+            for (int p : pieces(in, new long[]{volume, at, at + length})) {
+                if (in.items == null) in.seen.get(volume).add(p);
+                if (!have(p)) {
+                    h.piecePriority(p, Priority.TOP_PRIORITY);
+                    h.setPieceDeadline(p, 0);
+                }
+                while (!have(p)) pause();
+            }
+            if (j.stop) throw new PickerException("Stopped.");
+            if (open[volume] == null) open[volume] = new RandomAccessFile(volume(in, volume), "r");
+            open[volume].seek(at);
+            open[volume].readFully(buf, offset, length);
+        }
+
+        private void pause() throws PickerException {
+            if (j.stop) throw new PickerException("Stopped.");
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new PickerException("Stopped.");
+            }
+        }
+
+        void close() throws IOException {
+            for (RandomAccessFile f : open) if (f != null) f.close();
+        }
+    }
+
+    private static File volume(Inside in, int number) {
+        return new File(in.work, number + 1 + ".rar");
+    }
+
+    /** The pieces with some data of a volume, given as its number, start and end. */
+    private List<Integer> pieces(Inside in, long[] range) {
+        long start = files.fileOffset((int) in.volumes.get((int) range[0]).offset);
+        List<Integer> pieces = new ArrayList<>();
+        if (range[2] == range[1]) return pieces;
+        for (long p = (start + range[1]) / files.pieceLength();
+             p <= (start + range[2] - 1) / files.pieceLength(); p++) {
+            pieces.add((int) p);
+        }
+        return pieces;
+    }
+
+    /** Finds out which files are in a RAR. Downloads only the pieces that tell about them. */
+    void look(Picker.Job j, Inside in) throws IOException {
+        Set<Integer> pieces = new TreeSet<>();
+        for (int i = 0; i < in.volumes.size(); i++) {
+            // These are always needed, so asks for all of them at once.
+            long size = in.volumes.get(i).size;
+            if (size == 0) throw new PickerException("This RAR is empty.");
+            pieces.addAll(pieces(in, new long[]{i, 0, 1}));
+            pieces.addAll(pieces(in, new long[]{i, size - 1, size}));
+        }
+        List<List<Rar.Item>> found = new ArrayList<>();
+        inside(j, in, pieces, v -> found.add(Rar.list(v)));
+        if (!found.isEmpty()) in.items = found.get(0);
+    }
+
+    /** Downloads the parts of a RAR that some of its files need, and unpacks these files. */
+    void download(Picker.Job j, Inside in, List<ZipIndex.Entry> todo) throws IOException {
+        Set<ZipIndex.Entry> wanted = new HashSet<>(todo);
+        List<List<Rar.Item>> groups = Rar.groups(in.items, wanted);
+        Set<Integer> pieces = new TreeSet<>();
+        for (List<Rar.Item> group : groups) {
+            for (Rar.Item e : group) {
+                pieces.addAll(in.seen.get(e.volume));
+                for (long[] range : e.ranges) {
+                    pieces.addAll(in.seen.get((int) range[0]));
+                    pieces.addAll(pieces(in, range));
+                }
+            }
+        }
+        inside(j, in, pieces, v -> Rar.unpack(v, groups, wanted, v::ready, () -> j.stop, new Rar.Save() {
+            @Override
+            public void file(Rar.Item e, Rar.Data data) throws IOException {
+                j.active.add(e.name);
+                try {
+                    Picker.save(j, e, data);
+                    j.done.incrementAndGet();
+                } finally {
+                    j.active.remove(e.name);
+                }
+            }
+
+            @Override
+            public void failed(Rar.Item e, String why) {
+                j.errors.add(e.name.substring(e.name.lastIndexOf('/') + 1) + ": " + why);
+            }
+        }));
+    }
+
+    /** Reads from a RAR on another thread, while this one keeps the download going. */
+    private void inside(Picker.Job j, Inside in, Set<Integer> pieces, Reading use) throws IOException {
+        Files.createDirectories(in.work.toPath());
+        j.phase = "Connecting";
+        session(s -> {
+            share(s, j.share);
+            AddTorrentParams p = params(in.work);
+            Priority[] wantedFiles = Priority.array(Priority.IGNORE, files.numFiles());
+            int_string_map names = new int_string_map();
+            for (int i = 0; i < wantedFiles.length; i++) names.put(i, ".unused/" + i);
+            for (int i = 0; i < in.volumes.size(); i++) {
+                int file = (int) in.volumes.get(i).offset;
+                wantedFiles[file] = Priority.DEFAULT;
+                names.put(file, volume(in, i).getName());
+            }
+            Priority[] wantedPieces = Priority.array(Priority.IGNORE, info.numPieces());
+            for (int piece : pieces) wantedPieces[piece] = Priority.DEFAULT;
+            p.filePriorities(wantedFiles);
+            p.piecePriorities(wantedPieces);
+            p.swig().set_renamed_files(names);
+            p.swig().setFlags(running(p));
+            TorrentHandle h = add(s, p);
+            Settings settings = new Settings(s, h, j);
+            Volumes v = new Volumes(j, in, h);
+            Throwable[] failure = new Throwable[1];
+            Thread reader = new Thread(() -> {
+                try {
+                    use.from(v);
+                } catch (Throwable e) {
+                    failure[0] = e;
+                }
+            }, "rar");
+            reader.start();
+            try {
+                while (reader.isAlive() && !j.stop) {
+                    settings.apply();
+                    TorrentStatus status = h.status();
+                    failOnError(status);
+                    if (checking(status)) {
+                        j.phase = "Checking what's already here";
+                    } else {
+                        long total = status.totalWanted(), done = Math.min(status.totalWantedDone(), total);
+                        j.phase = done >= total ? j.looking ? "Reading the list" : "Unpacking"
+                                : status.numPeers() == 0 ? "Looking for people who share this" : null;
+                        j.received.set(status.totalPayloadDownload());
+                        j.total = total;
+                        j.bytes.set(done);
+                    }
+                    reader.join(300);
+                }
+            } catch (IOException | RuntimeException e) {
+                j.stop = true; // So that the reader ends too.
+                throw e;
+            } finally {
+                reader.join();
+                v.close();
+            }
+            if (j.stop) return null;
+            if (failure[0] instanceof IOException) throw (IOException) failure[0];
+            if (failure[0] instanceof OutOfMemoryError) throw new PickerException("This RAR needs more "
+                    + "memory than this device allows.");
+            if (failure[0] != null) throw new PickerException("Something went wrong: " + failure[0]);
+            return null;
+        });
     }
 
     /**

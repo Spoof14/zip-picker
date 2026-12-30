@@ -57,7 +57,7 @@ public class DownloadService extends Service {
             handler.postDelayed(() -> tick(startId), 1000);
             return;
         }
-        if (j != null && (!j.stop || !j.errors.isEmpty())) {
+        if (j != null && !j.looking && (!j.stop || !j.errors.isEmpty())) {
             String what = j.checking ? "Check" : "Download";
             boolean good = j.errors.isEmpty() && j.missing.isEmpty();
             String text = j.done.get() + " of " + j.files + (j.checking ? " files are fine" : " files saved");
@@ -70,8 +70,9 @@ public class DownloadService extends Service {
     private Notification progress() {
         Picker.Job j = MainActivity.PICKER.job();
         int percent = j == null || j.total == 0 ? 0 : (int) (j.bytes.get() * 100 / j.total);
-        String text = j == null ? "" : j.done.get() + " of " + j.files + " files, " + percent + "%";
+        String text = j == null || j.looking ? "" : j.done.get() + " of " + j.files + " files, " + percent + "%";
         String title = j != null && j.checking ? "Checking files"
+                : j != null && j.looking ? "Looking inside a RAR"
                 : j != null && j.paused ? "Waiting for Wi-Fi" : "Downloading";
         return base(title, text).setOngoing(true).setOnlyAlertOnce(true)
                 .setProgress(100, percent, false).build();

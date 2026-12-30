@@ -17,6 +17,11 @@ import java.util.Random;
 class TestSeeder implements AutoCloseable {
     private static final int PORT = 16_881;
     static final String[] NAMES = {"a.bin", "big.bin", "c.bin", "empty", "sub/d.bin"};
+    static final String[] RARS = {"one.rar", "split.part1.rar", "split.part2.rar",
+            "split.part3.rar", "split.part4.rar"};
+    /** What both RARs hold, in this order. */
+    static final String[] IN_RAR = {"docs/a.txt", "docs/b.txt", "media/1.bin", "media/2.bin",
+            "media/3.bin", "none"};
 
     final SessionManager session = new SessionManager();
     final byte[] torrent;
@@ -27,16 +32,12 @@ class TestSeeder implements AutoCloseable {
      *             creating one in here would replace Java's own signal handlers.
      */
     TestSeeder(File folder, String kind) throws IOException, InterruptedException {
-        for (String name : NAMES) {
-            File f = new File(folder, "album/" + name);
-            Files.createDirectories(f.getParentFile().toPath());
-            Files.write(f.toPath(), data(name));
-        }
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        try (InputStream in = TestSeeder.class.getResourceAsStream("/" + kind + ".torrent")) {
-            for (int b; (b = in.read()) >= 0; ) out.write(b);
-        }
-        torrent = out.toByteArray();
+        this(write(folder), read(kind + ".torrent"));
+    }
+
+    /** @param folder already has the files of the torrent */
+    TestSeeder(File folder, byte[] torrent) throws InterruptedException {
+        this.torrent = torrent;
         SettingsPack settings = new SettingsPack().listenInterfaces("127.0.0.1:" + PORT);
         settings.setEnableDht(false);
         SessionParams params = new SessionParams(settings);
@@ -53,9 +54,46 @@ class TestSeeder implements AutoCloseable {
         throw new AssertionError("The test files don't match the torrent.");
     }
 
+    /** Two RARs: one.rar, and split.part*.rar, which is solid. See RarTest. */
+    static TestSeeder rars(File folder) throws IOException, InterruptedException {
+        for (String name : RARS) {
+            File f = new File(folder, "rars/" + name);
+            Files.createDirectories(f.getParentFile().toPath());
+            Files.write(f.toPath(), read(name));
+        }
+        return new TestSeeder(folder, read("rars.torrent"));
+    }
+
+    private static File write(File folder) throws IOException {
+        for (String name : NAMES) {
+            File f = new File(folder, "album/" + name);
+            Files.createDirectories(f.getParentFile().toPath());
+            Files.write(f.toPath(), data(name));
+        }
+        return folder;
+    }
+
+    static byte[] read(String resource) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (InputStream in = TestSeeder.class.getResourceAsStream("/" + resource)) {
+            for (int b; (b = in.read()) >= 0; ) out.write(b);
+        }
+        return out.toByteArray();
+    }
+
     /** In bytes per second, or 0 for no limit. The limit for all torrents skips this machine. */
     void limitSpeed(int limit) {
         session.find(TorrentInfo.bdecode(torrent).infoHash()).setUploadLimit(limit);
+    }
+
+    /** The contents of a file in the RARs. Text compresses well, and the others don't. */
+    static byte[] inRar(String name) {
+        byte[] data = new byte[name.equals("none") ? 0 : 150_000];
+        new Random(name.hashCode()).nextBytes(data);
+        if (name.endsWith(".txt")) {
+            for (int i = 0; i < data.length; i++) data[i] = (byte) ('a' + (data[i] & 3));
+        }
+        return data;
     }
 
     static byte[] data(String name) {

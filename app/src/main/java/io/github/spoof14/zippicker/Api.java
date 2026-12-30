@@ -16,6 +16,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Scanner;
 import java.util.function.BooleanSupplier;
 
@@ -72,6 +73,14 @@ class Api {
                 String torrent = body.optString("torrent");
                 picker.open(body.getString("url"),
                         torrent.isEmpty() ? null : Base64.getDecoder().decode(torrent));
+                return describe();
+            case "look":
+                Picker.Options now = options(body);
+                picker.look(body.getInt("id"), now);
+                picker.job().paused = now.wifiOnly && metered.getAsBoolean();
+                return null;
+            case "leave":
+                picker.leave();
                 return describe();
             case "state":
                 return picker.entries() == null ? null : describe();
@@ -224,12 +233,17 @@ class Api {
 
     private JSONObject describe() throws JSONException {
         JSONArray files = new JSONArray();
+        Map<ZipIndex.Entry, ?> rars = picker.rars();
+        boolean solid = false;
         for (ZipIndex.Entry e : picker.entries()) {
             files.put(new JSONObject().put("name", e.name).put("size", e.size)
-                    .put("packed", e.packed).put("ok", e.supported()));
+                    .put("packed", e.packed).put("ok", e.supported())
+                    .put("rar", rars.containsKey(e) ? true : null));
+            solid |= e instanceof Rar.Item && ((Rar.Item) e).solid;
         }
         byte[] torrent = picker.torrentData();
         return new JSONObject().put("url", picker.url()).put("size", picker.zipSize())
+                .put("rar", picker.rarName()).put("solid", solid)
                 .put("files", files).put("torrent", torrent == null ? null
                         : Base64.getEncoder().encodeToString(torrent));
     }
@@ -241,7 +255,8 @@ class Api {
                 .put("active", new JSONArray(j.active)).put("bytes", j.bytes.get())
                 .put("received", j.received.get()).put("total", j.total)
                 .put("files", j.files).put("done", j.done.get()).put("skipped", j.skipped)
-                .put("phase", j.phase).put("checking", j.checking).put("damaged", new JSONArray(j.damaged))
+                .put("phase", j.phase).put("checking", j.checking)
+                .put("looking", j.looking).put("sizeOnly", j.sizeOnly).put("damaged", new JSONArray(j.damaged))
                 .put("missing", new JSONArray(j.missing))
                 .put("errors", new JSONArray(j.errors)).put("elapsed", j.seconds());
     }
