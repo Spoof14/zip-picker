@@ -50,6 +50,8 @@ class Picker {
         boolean wifiOnly;
         /** Bytes per second, or 0 for no limit. */
         long speedLimit;
+        /** Whether to upload parts of a torrent to others while it downloads. */
+        boolean share;
     }
 
     /** Progress of one download or check. Written by its worker threads, read by the screen. */
@@ -64,6 +66,7 @@ class Picker {
         final List<Integer> damaged = new CopyOnWriteArrayList<>(), missing = new ArrayList<>();
         volatile boolean wifiOnly;
         volatile long speedLimit;
+        volatile boolean share;
         private long nextRead = System.nanoTime();
         int files, skipped;
         volatile long total;
@@ -267,6 +270,7 @@ class Picker {
         Job j = new Job(folder, options.flat, options.wifiOnly, options.connections);
         j.paused = paused;
         j.speedLimit = options.speedLimit;
+        j.share = options.share;
         for (int id : ids) {
             ZipIndex.Entry e = entries.get(id);
             j.files++;

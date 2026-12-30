@@ -13,6 +13,15 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
+import org.libtorrent4j.AddTorrentParams;
+import org.libtorrent4j.PeerInfo;
+import org.libtorrent4j.SessionManager;
+import org.libtorrent4j.SessionParams;
+import org.libtorrent4j.SettingsPack;
+import org.libtorrent4j.TorrentFlags;
+import org.libtorrent4j.TorrentHandle;
+import org.libtorrent4j.TorrentInfo;
+import org.libtorrent4j.swig.error_code;
 
 import java.io.File;
 import java.io.IOException;
@@ -158,6 +167,60 @@ public class TorrentTest {
         }
         p.check(List.of(), new Picker.Options());
         assertEquals(3, finish().done.get());
+    }
+
+    /** Another program asks this app for the file while it downloads. Returns how much it got. */
+    private long uploaded(boolean share) throws Exception {
+        p = new Picker(new File(tmp.getRoot(), "share" + share));
+        p.open(seeder.magnet, seeder.torrent);
+        seeder.limitSpeed(3_000_000);
+        SessionManager other = new SessionManager();
+        // A different address, because only one connection per address is accepted.
+        SettingsPack settings = new SettingsPack().listenInterfaces("127.0.0.2:16882");
+        settings.setEnableDht(false);
+        settings.setEnableLsd(false);
+        SessionParams params = new SessionParams(settings);
+        params.setPosixDiskIO(); // As in Torrent.
+        other.start(params);
+        try {
+            Picker.Options o = new Picker.Options();
+            o.share = share;
+            p.start(List.of(id("big.bin")), o, false);
+            for (int i = 0; i < 200 && p.job().bytes.get() < 3_000_000; i++) Thread.sleep(50);
+            AddTorrentParams add = AddTorrentParams.parseMagnetUri(
+                    seeder.magnet.replaceAll("x.pe=.*", "x.pe=127.0.0.1:6881"));
+            TorrentInfo info = TorrentInfo.bdecode(seeder.torrent);
+            add.setTorrentInfo(info);
+            add.setInfoHashes(info.infoHashes());
+            add.setSavePath(tmp.newFolder().getPath());
+            add.swig().setFlags(add.swig().getFlags().or_(TorrentFlags.DISABLE_PEX)
+                    .and_(TorrentFlags.PAUSED.inv()).and_(TorrentFlags.AUTO_MANAGED.inv()));
+            TorrentHandle h = new TorrentHandle(
+                    other.swig().add_torrent(add.swig(), new error_code()));
+            boolean met = false;
+            long got = 0;
+            while (p.job().running) {
+                for (PeerInfo peer : h.peerInfo()) {
+                    // This app tells the seeder about the other program, which may then help it too.
+                    if (!peer.ip().endsWith("127.0.0.1:6881")) continue;
+                    met = true;
+                    got = Math.max(got, peer.totalDownload());
+                }
+                Thread.sleep(50);
+            }
+            assertEquals(List.of(), finish().errors);
+            assertTrue("connected", met);
+            return got;
+        } finally {
+            other.stop();
+        }
+    }
+
+    @Test
+    public void sharesOnlyIfAsked() throws Exception {
+        long shared = uploaded(true);
+        assertTrue("shared " + shared, shared > 0);
+        assertEquals(0, uploaded(false));
     }
 
     @Test

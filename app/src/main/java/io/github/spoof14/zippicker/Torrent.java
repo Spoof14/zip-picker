@@ -288,6 +288,8 @@ class Torrent {
         j.phase = "Connecting";
         try {
             session(s -> {
+                boolean share = j.share;
+                share(s, share);
                 TorrentHandle h = add(s, j, wanted, false);
                 List<ZipIndex.Entry> left = new ArrayList<>(wanted);
                 boolean paused = false;
@@ -297,6 +299,10 @@ class Torrent {
                         paused = j.paused;
                         if (paused) h.pause();
                         else h.resume();
+                    }
+                    if (share != j.share) {
+                        share = j.share;
+                        share(s, share);
                     }
                     if (limit != j.speedLimit) {
                         limit = j.speedLimit;
@@ -330,6 +336,19 @@ class Torrent {
                 if (part.exists()) Files.move(part.toPath(), j.target(e).toPath());
             }
         }
+    }
+
+    /**
+     * Without sharing, every request for data is refused: more than -1 waiting is too many. Having no
+     * upload slots isn't enough: with that alone, sharesOnlyIfAsked still got data.
+     */
+    private static void share(SessionManager s, boolean on) {
+        SettingsPack usual = SettingsPack.defaultSettings(), change = new SettingsPack();
+        int slots = settings_pack.int_types.unchoke_slots_limit.swigValue();
+        int waiting = settings_pack.int_types.max_allowed_in_request_queue.swigValue();
+        change.setInteger(slots, on ? usual.getInteger(slots) : 0);
+        change.setInteger(waiting, on ? usual.getInteger(waiting) : -1);
+        s.applySettings(change);
     }
 
     /** Gives files their real name once all of their data has been verified. */

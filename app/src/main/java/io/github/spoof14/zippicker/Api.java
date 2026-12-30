@@ -100,6 +100,7 @@ class Api {
                 if (j != null && j.running && !j.checking) {
                     j.setConnections(body.getInt("connections"));
                     j.speedLimit = body.optLong("speedLimit");
+                    j.share = body.optBoolean("share");
                     j.wifiOnly = metered != null && body.optBoolean("wifiOnly");
                     j.paused = j.wifiOnly && metered.getAsBoolean();
                 }
@@ -128,6 +129,7 @@ class Api {
         o.flat = body.optBoolean("flat");
         o.wifiOnly = metered != null && body.optBoolean("wifiOnly");
         o.speedLimit = body.optLong("speedLimit");
+        o.share = body.optBoolean("share");
         return o;
     }
 

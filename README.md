@@ -24,7 +24,7 @@ The app asks GitHub for the newest version when it starts, and can install it fo
 
 ## Torrents
 
-While a torrent downloads, the app also uploads parts of the chosen files to others, and they can see your IP address, as with any torrent app. That stops as soon as your files are complete. The app doesn't open ports in your router. On Windows, the firewall may ask about access: downloads also work if you decline, but can be slower.
+The app doesn't upload your files to others, unless you turn on **Share torrents while downloading** in Settings. Then it does until your files are complete. Others can see your IP address during a download either way, as with any torrent app. Some people's programs send less to those who don't share, so downloads can be slower. The app doesn't open ports in your router. On Windows, the firewall may ask about access: downloads also work if you decline, but can be slower.
 
 Files next to each other in a torrent share some data. What belongs to files you didn't choose is kept in a small hidden file that ends in `.parts`, which **Check** needs. You can delete it when you're done.
 
