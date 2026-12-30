@@ -154,7 +154,7 @@ public class MainActivity extends Activity {
                     } else {
                         result = api.handle(action, body);
                     }
-                    if (action.matches("download|check|look")) {
+                    if (action.matches("download|check|look|everything")) {
                         startForegroundService(new Intent(MainActivity.this, DownloadService.class));
                     }
                 } catch (Exception e) {

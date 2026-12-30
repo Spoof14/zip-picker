@@ -56,8 +56,15 @@ class Rar {
         final String name;
         final List<ZipIndex.Entry> volumes;
         /** Holds the needed parts of the RAR until its files are unpacked. */
-        final File work;
-        List<Item> items;
+        File work;
+        /** How far the search for files has come, from 0 to 1. */
+        volatile double searched;
+        private final List<Item> items = new ArrayList<>();
+        /** Whether all of the RAR's files are known. */
+        private boolean complete;
+        /** The last volume with a known file, and where its data ends. */
+        private int reached;
+        private long end;
         /** In a torrent, for each volume, the pieces that were needed to list its files. */
         final List<Set<Integer>> seen = new ArrayList<>();
         /** Whether the folder is needed later, to continue a download. */
@@ -71,12 +78,69 @@ class Rar {
             for (int i = 0; i < volumes.size(); i++) seen.add(new TreeSet<>());
         }
 
-        /** The same RAR, with its needed parts in another folder. */
-        Opened movedTo(File folder) {
-            Opened in = new Opened(volumes, folder);
-            in.items = items;
-            for (int i = 0; i < seen.size(); i++) in.seen.get(i).addAll(seen.get(i));
-            return in;
+        /** The files found so far. One whose end isn't known yet is left out. */
+        synchronized List<Item> items() {
+            int n = items.size();
+            return new ArrayList<>(items.subList(0, !complete && n > 0 && items.get(n - 1).unfinished
+                    ? n - 1 : n));
+        }
+
+        synchronized boolean complete() {
+            return complete;
+        }
+
+        /**
+         * How much of a volume to show to the RAR library when it unpacks files. It always reads the
+         * whole list first, so until that is known, the volume seems to end after the last file.
+         */
+        synchronized long known(int volume) {
+            return complete || volume < reached ? volumes.get(volume).size : volume == reached ? end : 0;
+        }
+
+        /** Takes in the next files, as the RAR library describes them. */
+        private synchronized void add(int volume, List<FileHeader> headers) throws PickerException {
+            for (FileHeader h : headers) {
+                if (h.isDirectory()) continue;
+                Item before = items.isEmpty() ? null : items.get(items.size() - 1), e;
+                if (h.isSplitBefore()) {
+                    if (before == null || !before.unfinished) continue; // Its start is missing.
+                    e = before;
+                } else {
+                    e = item(volume, h, before);
+                    items.add(e);
+                }
+                long start = h.getDataStartOffset(false);
+                e.ranges.add(new long[]{volume, start, start + h.getFullPackSize()});
+                e.packed += h.getFullPackSize();
+                e.unfinished = h.isSplitAfter();
+                // Only the last part has the checksum of the whole file.
+                e.checksum = h.hasFileCrc();
+                e.crc = h.getFileCRC() & 0xffffffffL;
+                if (!e.unfinished) {
+                    reached = volume;
+                    end = start + h.getFullPackSize();
+                }
+            }
+        }
+
+        private Item item(int volume, FileHeader h, Item before) {
+            Item e = new Item();
+            e.name = h.getFileName().replace('\\', '/');
+            e.size = h.getFullUnpackSize();
+            e.volume = volume;
+            e.header = h.getPositionInFile();
+            e.solid = h.isSolid() && before != null;
+            boolean stored = h.getUnpMethod() == 0 || h.getUnpMethod() == 0x30;
+            if (h.isEncrypted()) {
+                e.problem = "It needs a password, which isn't supported.";
+            } else if (h.getRedirection() != null || h.isUnpSizeUnknown()) {
+                e.problem = "This type of file isn't supported.";
+            } else if (!stored && h.getRar5WinSize() > memory()) {
+                e.problem = "Unpacking it needs more memory than this device allows.";
+            } else if (e.solid && !before.supported()) {
+                e.problem = before.problem(); // Can't be unpacked without the one before it.
+            }
+            return e;
         }
 
         long size() {
@@ -119,6 +183,7 @@ class Rar {
         void failed(Item e, String why);
     }
 
+    private static final long LIST_PAUSE = 300_000_000;
     private static final Pattern PART = Pattern.compile("(?i)(.*\\.part)(\\d+)\\.rar");
     private static final Pattern OLD = Pattern.compile("(?i)(.*)\\.(?:rar|([r-z])(\\d\\d))");
 
@@ -270,58 +335,67 @@ class Rar {
             int next = last == null ? first : ((Part) last).number + 1;
             return next < s.volumes() ? new Part(archive, s, next) : null;
         };
-        return new Archive(volumes, ArchiveOptions.builder().maxDictionarySize(memory()).build());
+        return new Archive(volumes, options());
     }
 
-    static List<Item> list(Source source) throws IOException {
-        Reader s = new Reader(source);
-        List<Item> items = new ArrayList<>();
-        try (Archive a = open(s, 0)) {
-            for (int v = 0; v < s.volumes(); v++) {
-                if (v > 0) a.setVolume(new Part(a, s, v));
-                for (FileHeader h : a.getFileHeaders()) {
-                    if (h.isDirectory()) continue;
-                    Item e;
-                    if (h.isSplitBefore()) {
-                        e = items.isEmpty() ? null : items.get(items.size() - 1);
-                        if (e == null || !e.unfinished) continue; // Its start is missing.
-                    } else {
-                        e = new Item();
-                        e.name = h.getFileName().replace('\\', '/');
-                        e.size = h.getFullUnpackSize();
-                        e.volume = v;
-                        e.header = h.getPositionInFile();
-                        e.solid = h.isSolid() && !items.isEmpty();
-                        boolean stored = h.getUnpMethod() == 0 || h.getUnpMethod() == 0x30;
-                        if (h.isEncrypted()) {
-                            e.problem = "It needs a password, which isn't supported.";
-                        } else if (h.getRedirection() != null || h.isUnpSizeUnknown()) {
-                            e.problem = "This type of file isn't supported.";
-                        } else if (!stored && h.getRar5WinSize() > memory()) {
-                            e.problem = "Unpacking it needs more memory than this device allows.";
-                        }
-                        items.add(e);
+    private static ArchiveOptions options() {
+        return ArchiveOptions.builder().maxDictionarySize(memory()).build();
+    }
+
+    /** Adds a RAR's files one after the other, telling {@code found} now and then. */
+    static void list(Source source, Opened in, Runnable found) throws IOException {
+        Archive[] archive = new Archive[1];
+        int[] volume = {0}, taken = {0};
+        long[] next = {System.nanoTime() + LIST_PAUSE};
+        Reader s = new Reader(source) {
+            @Override
+            public void read(int v, long at, byte[] buf, int offset, int length) throws IOException {
+                // The library reads the whole list before it returns, so looks at it from in here.
+                if (archive[0] != null && v == volume[0] && System.nanoTime() > next[0]) {
+                    List<FileHeader> headers = archive[0].getFileHeaders();
+                    // The last may not be complete yet.
+                    if (headers.size() - 1 > taken[0]) {
+                        in.add(v, headers.subList(taken[0], headers.size() - 1));
+                        taken[0] = headers.size() - 1;
+                        found.run();
                     }
-                    long start = h.getDataStartOffset(false);
-                    e.ranges.add(new long[]{v, start, start + h.getFullPackSize()});
-                    e.packed += h.getFullPackSize();
-                    e.unfinished = h.isSplitAfter();
-                    // Only the last part has the checksum of the whole file.
-                    e.checksum = h.hasFileCrc();
-                    e.crc = h.getFileCRC() & 0xffffffffL;
+                    next[0] = System.nanoTime() + LIST_PAUSE;
                 }
+                super.read(v, at, buf, offset, length);
+                double before = 0;
+                for (int i = 0; i < v; i++) before += size(i);
+                in.searched = (before + at) / in.size();
+            }
+        };
+        VolumeManager first = (a, last) -> {
+            archive[0] = a;
+            return last == null ? new Part(a, s, 0) : null;
+        };
+        try (Archive a = new Archive(first, options())) {
+            for (int v = 0; v < s.volumes(); v++) {
+                if (v > 0) {
+                    volume[0] = v;
+                    taken[0] = Integer.MAX_VALUE; // Until the last volume's list is replaced.
+                    a.setVolume(new Part(a, s, v));
+                    taken[0] = 0;
+                }
+                // The library takes a failure for the end of the RAR.
+                if (s.failure != null) throw s.failure;
+                List<FileHeader> headers = a.getFileHeaders();
+                in.add(v, headers.subList(Math.min(taken[0], headers.size()), headers.size()));
+                found.run();
             }
         } catch (RarException | IOException | RuntimeException e) {
             throw s.explain(e);
         }
-        if (items.isEmpty()) throw new PickerException("No files found in this RAR. It may need a "
-                + "password, which isn't supported.");
-        // A file that can't be unpacked also breaks those that depend on it.
-        for (int i = 1; i < items.size(); i++) {
-            Item e = items.get(i), before = items.get(i - 1);
-            if (e.solid && e.problem == null && !before.supported()) e.problem = before.problem();
+        synchronized (in) {
+            in.complete = true;
         }
-        return items;
+        if (in.items().isEmpty()) {
+            throw new PickerException("No files found in this RAR. It may need a "
+                    + "password, which isn't supported.");
+        }
+        found.run();
     }
 
     /**
@@ -400,6 +474,59 @@ class Rar {
         }
     }
 
+    /** Files in the order they have in the RAR. */
+    interface Feed {
+        /** Waits for the next file. Returns null after the last. */
+        Item next() throws IOException, InterruptedException;
+
+        /** Whether to save the last one, or only to get past it to those that follow. */
+        boolean wanted();
+    }
+
+    /** Unpacks files one after the other, even if the rest of the RAR isn't known yet. */
+    static void unpack(Source source, Feed feed, BooleanSupplier stop, Save save)
+            throws IOException, InterruptedException {
+        Reader s = new Reader(source);
+        Archive a = null;
+        String failure = null;
+        try {
+            for (Item e; (e = feed.next()) != null && !stop.getAsBoolean(); ) {
+                if (!e.solid) failure = null;
+                if (failure == null) {
+                    try {
+                        if (a == null) a = open(s, e.volume);
+                        // Keeps what a solid RAR needs from the files before.
+                        else if (volume(a) != e.volume || header(a, e) == null) {
+                            a.setVolume(new Part(a, s, e.volume));
+                        }
+                        Archive archive = a;
+                        Item item = e;
+                        Data data = out -> extract(archive, s, item, out);
+                        if (feed.wanted()) save.file(e, data);
+                        else data.writeTo(null);
+                        continue;
+                    } catch (RarException | IOException | RuntimeException ex) {
+                        failure = s.explain(ex).getMessage();
+                    } catch (OutOfMemoryError ex) {
+                        failure = "Unpacking it needs more memory than this device allows.";
+                    }
+                    close(a);
+                    a = null;
+                    s.failure = null;
+                    if (stop.getAsBoolean()) return;
+                }
+                if (feed.wanted()) save.failed(e, failure);
+            }
+        } finally {
+            close(a);
+        }
+    }
+
+    private static FileHeader header(Archive a, Item e) {
+        for (FileHeader h : a.getFileHeaders()) if (h.getPositionInFile() == e.header) return h;
+        return null;
+    }
+
     private static int volume(Archive a) {
         return ((Part) a.getVolume()).number;
     }
@@ -414,8 +541,7 @@ class Rar {
 
     /** @param out where to write the file, or null to only get past it */
     private static void extract(Archive a, Reader s, Item e, OutputStream out) throws IOException {
-        FileHeader header = null;
-        for (FileHeader h : a.getFileHeaders()) if (h.getPositionInFile() == e.header) header = h;
+        FileHeader header = header(a, e);
         if (header == null) throw new PickerException("The RAR is damaged at this file.");
         CRC32 crc = new CRC32();
         long[] size = {0};

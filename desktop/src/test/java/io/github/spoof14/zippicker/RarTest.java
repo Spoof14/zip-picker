@@ -46,11 +46,25 @@ public class RarTest {
 
     private static final String[] SPLIT =
             {"split.part1.rar", "split.part2.rar", "split.part3.rar", "split.part4.rar"};
+    private static List<Rar.Item> list(Memory rar) throws java.io.IOException {
+        List<ZipIndex.Entry> volumes = new ArrayList<>();
+        for (byte[] data : rar.volumes) {
+            ZipIndex.Entry e = new ZipIndex.Entry();
+            e.name = "x.rar";
+            e.size = data.length;
+            volumes.add(e);
+        }
+        Rar.Opened in = new Rar.Opened(volumes, new java.io.File("unused"));
+        Rar.list(rar, in, () -> { });
+        assertTrue(in.complete());
+        return in.items();
+    }
+
     private final Map<String, byte[]> saved = new HashMap<>();
     private final Map<String, String> failed = new HashMap<>();
 
     private void unpack(Memory rar, String... names) throws Exception {
-        List<Rar.Item> all = Rar.list(rar);
+        List<Rar.Item> all = list(rar);
         Set<ZipIndex.Entry> wanted = new HashSet<>();
         for (Rar.Item e : all) if (List.of(names).contains(e.name)) wanted.add(e);
         assertEquals(names.length, wanted.size());
@@ -79,7 +93,7 @@ public class RarTest {
     @Test
     public void listsFilesWithoutReadingThem() throws Exception {
         for (Memory rar : List.of(new Memory("one.rar"), new Memory(SPLIT))) {
-            List<Rar.Item> all = Rar.list(rar);
+            List<Rar.Item> all = list(rar);
             assertEquals(List.of(TestSeeder.IN_RAR), all.stream().map(e -> e.name).toList());
             for (Rar.Item e : all) {
                 assertTrue(e.name, e.supported());
@@ -116,7 +130,7 @@ public class RarTest {
     @Test
     public void reportsDamage() throws Exception {
         Memory rar = new Memory("one.rar");
-        Rar.Item second = Rar.list(rar).get(3);
+        Rar.Item second = list(rar).get(3);
         rar.volumes.get(0)[(int) second.ranges.get(0)[1] + 1000] ^= 1;
         unpack(rar, "media/1.bin", "media/2.bin", "media/3.bin");
         assertEquals(Set.of("media/2.bin"), failed.keySet());
@@ -127,7 +141,7 @@ public class RarTest {
 
     @Test
     public void saysWhichFilesNeedAMissingPart() throws Exception {
-        List<Rar.Item> all = Rar.list(new Memory("split.part1.rar", "split.part2.rar"));
+        List<Rar.Item> all = list(new Memory("split.part1.rar", "split.part2.rar"));
         assertTrue(all.get(0).supported());
         Rar.Item cut = all.get(all.size() - 1);
         assertFalse(cut.supported());
@@ -137,7 +151,7 @@ public class RarTest {
     @Test
     public void refusesOtherFiles() throws Exception {
         Memory other = new Memory("v1.torrent");
-        assertThrows(PickerException.class, () -> Rar.list(other));
+        assertThrows(PickerException.class, () -> list(other));
     }
 
     private static List<String> found(String... names) {

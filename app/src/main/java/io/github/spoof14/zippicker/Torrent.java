@@ -391,7 +391,7 @@ class Torrent implements Rar.Host {
 
         @Override
         public long size(int volume) {
-            return in.volumes.get(volume).size;
+            return j.looking ? in.volumes.get(volume).size : in.known(volume);
         }
 
         boolean have(int piece) {
@@ -409,7 +409,7 @@ class Torrent implements Rar.Host {
         @Override
         public void read(int volume, long at, byte[] buf, int offset, int length) throws IOException {
             for (int p : pieces(in, new long[]{volume, at, at + length})) {
-                if (in.items == null) in.seen.get(volume).add(p);
+                if (j.looking) in.seen.get(volume).add(p);
                 if (!have(p)) {
                     h.piecePriority(p, Priority.TOP_PRIORITY);
                     h.setPieceDeadline(p, 0);
@@ -464,16 +464,14 @@ class Torrent implements Rar.Host {
             pieces.addAll(pieces(in, new long[]{i, 0, 1}));
             pieces.addAll(pieces(in, new long[]{i, size - 1, size}));
         }
-        List<List<Rar.Item>> found = new ArrayList<>();
-        inside(j, in, pieces, v -> found.add(Rar.list(v)));
-        if (!found.isEmpty()) in.items = found.get(0);
+        inside(j, in, pieces, v -> Rar.list(v, in, () -> { }));
     }
 
     /** Downloads the parts of a RAR that some of its files need, and unpacks these files. */
     @Override
     public void download(Picker.Job j, Rar.Opened in, List<ZipIndex.Entry> todo) throws IOException {
         Set<ZipIndex.Entry> wanted = new HashSet<>(todo);
-        List<List<Rar.Item>> groups = Rar.groups(in.items, wanted);
+        List<List<Rar.Item>> groups = Rar.groups(in.items(), wanted);
         Set<Integer> pieces = new TreeSet<>();
         for (List<Rar.Item> group : groups) {
             for (Rar.Item e : group) {

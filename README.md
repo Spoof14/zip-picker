@@ -30,13 +30,13 @@ Files next to each other in a torrent share some data. What belongs to files you
 
 ## RARs
 
-Open a direct link to a RAR, or tap **See files inside** next to a RAR in a torrent, to choose from the files in it. They are saved as normal files: the RAR itself isn't, and there is nothing to unpack.
+Open a direct link to a RAR. **Download everything** starts right away and saves all files in it. **See files inside** lets you choose, and is also next to each RAR in a torrent. Files are saved as normal files: the RAR itself isn't, and there is nothing to unpack.
 
 RARs that are split over several files (`.part1.rar` or `.r00`) work too. In a torrent, open the first part. On the web, open the link to any part, or to the `.rar` if the others end in `.r00` and so on: the app looks for the other parts at the links they would have. If it doesn't find them, paste the links to all parts at once.
 
 - Only the parts of the RAR that your files need are downloaded. Many RARs are *solid*, which means packed as one block. Then everything before a file is needed as well, and the app says so.
-- Listing the files takes one request to the server, or one piece of the torrent, for almost every file, so it can take a while.
-- During a download, the needed parts are in a folder that ends in `.part`. The app deletes it when your files are done. You need room for both.
+- Listing the files takes one request to the server, or one piece of the torrent, for almost every file, so it can take a while. They show up as they are found. You can stop at any time and choose from those, and **Find the rest** later.
+- During a download, the needed parts are in a folder that ends in `.part`. The app deletes it when your files are done. From the web, parts are also deleted as they are used, so you need little more space than the files themselves. If there isn't enough to keep the parts of a whole file, or of a whole solid RAR, stopping means that it starts over, and the app says so. In a torrent you need room for both.
 - RARs with a password don't work. Some need more memory for unpacking than a phone or tablet allows, and their files are then shown as not supported.
 
 ## Limits

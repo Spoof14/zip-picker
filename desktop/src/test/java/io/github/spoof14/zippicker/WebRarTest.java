@@ -42,6 +42,10 @@ public class WebRarTest {
     @After
     public void stop() throws Exception {
         server.close();
+        WebRar.space = File::getUsableSpace;
+        WebRar.segmentSize = 32 << 20;
+        WebRar.window = 256 << 20;
+        WebRar.reserve = 1L << 30;
     }
 
     private int id(String name) {
@@ -159,6 +163,151 @@ public class WebRarTest {
         download(all);
         assertSaved(all);
         assertTrue("sent " + server.sent, server.sent.get() < 320_000);
+    }
+
+    private Picker.Job everything() throws Exception {
+        p.startAll(new Picker.Options(), false);
+        return finish();
+    }
+
+    @Test
+    public void savesEverythingWithoutListingFirst() throws Exception {
+        for (String link : List.of("/one.rar", "/split.part1.rar")) {
+            p = new Picker(new File(tmp.getRoot(), "all" + link));
+            p.open(server.url(link), null);
+            server.sent.set(0);
+            Picker.Job j = everything();
+            assertSaved(TestSeeder.IN_RAR);
+            assertEquals(6, j.done.get());
+            assertEquals(6, j.files);
+            assertEquals(j.total, j.bytes.get());
+            // Listing reads up to 64 KB per file at the same time.
+            assertTrue("sent " + server.sent, server.sent.get() < 1_000_000);
+            assertFalse(p.partial());
+            assertEquals(6, everything().skipped);
+            assertTrue(new File(p.root, "docs/a.txt").delete());
+            assertEquals(5, everything().skipped);
+            assertSaved(TestSeeder.IN_RAR);
+        }
+    }
+
+    @Test
+    public void continuesEverythingAfterAStop() throws Exception {
+        for (String link : List.of("/one.rar", "/split.part1.rar")) {
+            p = new Picker(new File(tmp.getRoot(), "all" + link));
+            p.open(server.url(link), null);
+            server.cut = 1 << 20;
+            server.delay = 100;
+            Picker.Options one = new Picker.Options();
+            one.connections = 1;
+            p.startAll(one, false);
+            for (int i = 0; i < 400 && p.job().done.get() < 1; i++) Thread.sleep(20);
+            p.stop();
+            assertTrue(finish().done.get() < 6);
+            assertEquals(List.of(), p.job().errors);
+            server.delay = 0;
+
+            p = new Picker(p.root); // As after a restart.
+            p.open(server.url(link), null);
+            assertTrue(everything().skipped > 0);
+            assertSaved(TestSeeder.IN_RAR);
+        }
+    }
+
+    @Test
+    public void canChooseFromAListThatWasStopped() throws Exception {
+        server.delay = 500;
+        p.open(server.url("/one.rar"), null);
+        p.look(0, new Picker.Options());
+        Picker.Job j = p.job();
+        for (int i = 0; i < 400 && j.in.items().size() < 2; i++) Thread.sleep(10);
+        int early = j.in.items().size();
+        assertTrue("found " + early, early >= 2 && early < 6 && j.running);
+        assertTrue("" + j.in.searched, j.in.searched > 0 && j.in.searched < 1);
+        p.stop();
+        assertEquals(List.of(), finish().errors);
+        assertTrue(p.partial());
+        server.delay = 0;
+        download("docs/b.txt");
+        assertSaved("docs/b.txt");
+
+        p.look(0, new Picker.Options()); // Finds the rest.
+        finish();
+        assertFalse(p.partial());
+        assertEquals(6, p.entries().size());
+    }
+
+    @Test
+    public void saysWhenTheListIsCutShort() throws Exception {
+        server.delay = 300;
+        p.open(server.url("/one.rar"), null);
+        p.look(0, new Picker.Options());
+        while (p.job().in.items().size() < 2) Thread.sleep(10);
+        server.gone = true;
+        assertEquals(1, finish().errors.size());
+        assertTrue(p.partial());
+        assertTrue(p.entries().size() >= 2);
+
+        // Saves what it found, and doesn't claim that this is everything.
+        Picker.Job j = everything();
+        assertEquals(1, j.errors.size());
+        assertTrue(p.partial());
+        server.gone = false;
+        server.delay = 0;
+        everything();
+        assertSaved(TestSeeder.IN_RAR);
+    }
+
+    /** Pretends that the disk has this size. Returns how much of it was used at most. */
+    private long[] disk(long size) {
+        long[] most = {0};
+        WebRar.segmentSize = 32_768;
+        WebRar.window = 65_536;
+        WebRar.reserve = 0;
+        WebRar.space = folder -> {
+            long used = 0;
+            try (var all = Files.walk(p.root.toPath())) {
+                for (var f : all.toList()) if (Files.isRegularFile(f)) used += Files.size(f);
+            } catch (java.io.IOException | java.io.UncheckedIOException e) {
+                return size - most[0]; // A file was deleted in between.
+            }
+            synchronized (most) {
+                most[0] = Math.max(most[0], used);
+            }
+            return size - used;
+        };
+        return most;
+    }
+
+    @Test
+    public void needsLittleMoreSpaceThanTheFiles() throws Exception {
+        // The files are 750 KB and the RARs 540 KB.
+        for (String link : List.of("/one.rar", "/split.part1.rar")) {
+            for (boolean all : new boolean[]{true, false}) {
+                p = new Picker(new File(tmp.getRoot(), all + link));
+                long[] most = disk(860_000);
+                open(server.url(link));
+                p.leave();
+                Picker.Options o = new Picker.Options();
+                if (all) p.startAll(o, false);
+                else p.start(List.of(0, 1, 2, 3, 4, 5), o, false);
+                while (p.job().running) {
+                    WebRar.space.applyAsLong(null);
+                    Thread.sleep(2);
+                }
+                assertSaved(TestSeeder.IN_RAR);
+                assertTrue("used " + most[0], most[0] > 750_000 && most[0] < 860_000);
+            }
+        }
+    }
+
+    @Test
+    public void saysEarlyThatSpaceIsMissing() throws Exception {
+        disk(600_000);
+        p.open(server.url("/split.part1.rar"), null);
+        Picker.Job j = everything();
+        assertEquals(1, j.errors.size());
+        assertTrue(j.errors.get(0), j.errors.get(0).startsWith("Not enough space"));
     }
 
     @Test

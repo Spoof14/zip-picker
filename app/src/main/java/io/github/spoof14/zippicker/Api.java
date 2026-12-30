@@ -79,6 +79,10 @@ class Api {
                 picker.look(body.getInt("id"), now);
                 picker.job().paused = now.wifiOnly && metered.getAsBoolean();
                 return null;
+            case "everything":
+                Picker.Options all = options(body);
+                picker.startAll(all, all.wifiOnly && metered.getAsBoolean());
+                return null;
             case "leave":
                 picker.leave();
                 return describe();
@@ -118,7 +122,7 @@ class Api {
                 picker.stop();
                 return null;
             case "status":
-                return status();
+                return status(body.optInt("from", -1));
             default:
                 throw new IllegalArgumentException(action);
         }
@@ -231,27 +235,43 @@ class Api {
                 : downloads.getName() + folder.getPath().substring(downloads.getPath().length());
     }
 
+    private static JSONObject describe(ZipIndex.Entry e) throws JSONException {
+        return new JSONObject().put("name", e.name).put("size", e.size).put("packed", e.packed)
+                .put("ok", e.supported());
+    }
+
     private JSONObject describe() throws JSONException {
         JSONArray files = new JSONArray();
         Map<ZipIndex.Entry, ?> rars = picker.rars();
         boolean solid = false;
         for (ZipIndex.Entry e : picker.entries()) {
-            files.put(new JSONObject().put("name", e.name).put("size", e.size)
-                    .put("packed", e.packed).put("ok", e.supported())
-                    .put("rar", rars.containsKey(e) ? true : null));
+            files.put(describe(e).put("rar", rars.containsKey(e) ? true : null));
             solid |= e instanceof Rar.Item && ((Rar.Item) e).solid;
         }
         byte[] torrent = picker.torrentData();
         return new JSONObject().put("url", picker.url()).put("size", picker.zipSize())
-                .put("rar", picker.rarName()).put("unlisted", picker.unlisted()).put("solid", solid)
+                .put("rar", picker.rarName()).put("unlisted", picker.unlisted())
+                .put("web", picker.webName()).put("partial", picker.partial()).put("solid", solid)
                 .put("files", files).put("torrent", torrent == null ? null
                         : Base64.getEncoder().encodeToString(torrent));
     }
 
-    private JSONObject status() throws JSONException {
+    /** @param from how many files in a RAR the page knows already, or -1 if it doesn't ask */
+    private JSONObject status(int from) throws JSONException {
         Picker.Job j = picker.job();
         if (j == null) return null;
-        return new JSONObject().put("running", j.running).put("stop", j.stop).put("paused", j.paused)
+        JSONArray found = null;
+        if (j.in != null && from >= 0) {
+            found = new JSONArray();
+            List<Rar.Item> items = j.in.items();
+            // Not too many at once, to keep the answer small.
+            for (int i = from; i < Math.min(items.size(), from + 2000); i++) {
+                found.put(describe(items.get(i)));
+            }
+        }
+        return new JSONObject().put("found", found).put("everything", j.everything)
+                .put("searched", j.in == null || j.in.complete() ? 1 : j.in.searched)
+                .put("note", j.note).put("running", j.running).put("stop", j.stop).put("paused", j.paused)
                 .put("active", new JSONArray(j.active)).put("bytes", j.bytes.get())
                 .put("received", j.received.get()).put("total", j.total)
                 .put("files", j.files).put("done", j.done.get()).put("skipped", j.skipped)

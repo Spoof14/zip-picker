@@ -5,6 +5,7 @@ import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -67,13 +68,23 @@ class Picker {
         boolean looking;
         /** Some files were only checked by size, because the RAR has no usual checksum for them. */
         volatile boolean sizeOnly;
+        /** Saves everything in a RAR, without showing the files first. */
+        boolean everything;
+        /** Set when a download has failed, so that it needn't look for more files. */
+        volatile boolean stopFinding;
+        /** The RAR that is being searched or downloaded, or null. */
+        volatile Rar.Opened in;
+        /** Something to tell the user during the download, or null. */
+        volatile String note;
+        /** How many bytes of files were unpacked from a RAR. */
+        final AtomicLong unpacked = new AtomicLong();
         /** What a check found, as positions in the list of files. */
         final List<Integer> damaged = new CopyOnWriteArrayList<>(), missing = new ArrayList<>();
         volatile boolean wifiOnly;
         volatile long speedLimit;
         volatile boolean share;
         private long nextRead = System.nanoTime();
-        int files, skipped;
+        volatile int files, skipped;
         volatile long total;
         /** Paused is set from outside, while wifiOnly is on and there is no Wi-Fi. */
         volatile boolean running = true, stop, paused;
@@ -224,6 +235,11 @@ class Picker {
         return rar == null ? null : rar.name;
     }
 
+    /** The RAR on the web that is open, or null. */
+    synchronized String webName() {
+        return web == null ? null : web.volumes.get(0).name;
+    }
+
     /** Whether a RAR on the web is open, but its files aren't known yet. */
     synchronized boolean unlisted() {
         return web != null && rar == null;
@@ -249,19 +265,94 @@ class Picker {
         j.share = options.share;
         Rar.Host host = web != null ? web : torrent;
         Rar.Opened in = new Rar.Opened(volumes, workFolder(j, volumes));
+        j.in = in;
         job = j;
         new Thread(() -> run(j, () -> {
-            host.look(j, in);
-            synchronized (this) {
-                if (in.items == null) {
-                    cleanUp(in);
-                    return;
-                }
-                rar = in;
-                entries = in.items;
-                damaged.clear();
+            try {
+                host.look(j, in);
+            } finally {
+                show(in);
             }
         }), "look").start();
+    }
+
+    /** Lists the files that were found in a RAR, which may not be all if the search was stopped. */
+    private synchronized void show(Rar.Opened in) {
+        List<Rar.Item> items = in.items();
+        if (items.isEmpty()) {
+            cleanUp(in);
+            return;
+        }
+        rar = in;
+        entries = items;
+        damaged.clear();
+    }
+
+    /** Whether not all files of the listed RAR are known. */
+    synchronized boolean partial() {
+        return rar != null && !rar.complete();
+    }
+
+    /** Saves everything in the RAR on the web that is open. */
+    synchronized void startAll(Options options, boolean paused) throws IOException {
+        requireIdle();
+        if (web == null) throw new PickerException("Open a link to a RAR first.");
+        File folder = options.folder == null ? root : options.folder;
+        makeFolder(folder);
+        Job j = new Job(folder, options.flat, options.wifiOnly, options.connections);
+        j.everything = true;
+        j.paused = paused;
+        j.speedLimit = options.speedLimit;
+        WebRar from = web;
+        File work = workFolder(j, from.volumes);
+        // Uses the list if there is one. Otherwise it's made during the download.
+        boolean listed = rar != null && rar.complete();
+        if (rar != null && !work.equals(rar.work)) cleanUp(rar);
+        Rar.Opened in = listed ? rar : new Rar.Opened(from.volumes, work);
+        in.work = work;
+        in.keep = true;
+        j.in = in;
+        Map<String, Rar.Item> paths = new HashMap<>();
+        job = j;
+        new Thread(() -> run(j, () -> {
+            try {
+                Map<Rar.Item, Boolean> choices = new HashMap<>();
+                from.downloadAll(j, in, e -> {
+                    // Can be asked more than once.
+                    if (!choices.containsKey(e)) choices.put(e, choose(j, e, paths));
+                    return choices.get(e);
+                });
+                if (!j.stop) delete(in.work);
+            } finally {
+                show(in);
+            }
+        }), "download").start();
+    }
+
+    /** Returns whether to save a file, or null if it can't be. */
+    private Boolean choose(Job j, Rar.Item e, Map<String, Rar.Item> paths) {
+        j.files++;
+        try {
+            if (!e.supported()) throw new PickerException(e.problem());
+            if (paths.put(j.target(e).getPath().toLowerCase(Locale.ROOT), e) != null) {
+                throw new PickerException("Another file has the same name.");
+            }
+            if (!have(j, e)) return true;
+            j.skipped++;
+            j.done.incrementAndGet();
+            return false;
+        } catch (PickerException ex) {
+            j.errors.add(shortName(e) + ": " + ex.getMessage());
+            // Those after it may still need it.
+            return e.supported() ? false : null;
+        }
+    }
+
+    private static void makeFolder(File folder) throws PickerException {
+        if (!folder.isDirectory() && !folder.mkdirs()) {
+            throw new PickerException("Can't create the folder " + folder + ". Choose another one "
+                    + "in Settings.");
+        }
     }
 
     private static File workFolder(Job j, List<ZipIndex.Entry> volumes) throws PickerException {
@@ -280,6 +371,13 @@ class Picker {
         if (in != null && !in.keep) delete(in.work);
     }
 
+    private static long size(File folder) {
+        File[] all = folder.listFiles();
+        long size = 0;
+        if (all != null) for (File f : all) size += f.length();
+        return size;
+    }
+
     private static void delete(File folder) {
         File[] all = folder.listFiles();
         if (all != null) for (File f : all) delete(f);
@@ -291,7 +389,13 @@ class Picker {
         File target = j.target(e), part = j.partFile(e);
         Files.createDirectories(target.getParentFile().toPath());
         try (OutputStream out = new BufferedOutputStream(new FileOutputStream(part), 1 << 16)) {
-            data.writeTo(out);
+            data.writeTo(new FilterOutputStream(out) {
+                @Override
+                public void write(byte[] b, int offset, int length) throws IOException {
+                    out.write(b, offset, length);
+                    j.unpacked.addAndGet(length);
+                }
+            });
         } catch (IOException | RuntimeException | OutOfMemoryError ex) {
             part.delete();
             // An older copy that a check found damaged stays marked as unfinished.
@@ -424,21 +528,19 @@ class Picker {
         }
         if (j.files == 0) throw new PickerException("Choose at least one file.");
         j.done.set(j.skipped);
-        if (!folder.isDirectory() && !folder.mkdirs()) {
-            throw new PickerException("Can't create the folder " + folder + ". Choose another one "
-                    + "in Settings.");
-        }
+        makeFolder(folder);
         // Compressed files need room for both forms while they are unpacked.
         temporary.sort(Collections.reverseOrder());
         for (long t : temporary.subList(0, Math.min(j.lanes, temporary.size()))) need += t;
         Rar.Opened in = rar;
         File work = in == null ? null : workFolder(j, in.volumes);
-        if (in != null && !work.exists()) {
-            for (List<Rar.Item> group : Rar.groups(in.items, new HashSet<>(todo))) {
+        // On the web, parts are deleted as they are used.
+        if (in != null && web == null && !work.exists()) {
+            for (List<Rar.Item> group : Rar.groups(in.items(), new HashSet<>(todo))) {
                 for (Rar.Item e : group) need += e.packed;
             }
         }
-        long free = folder.getUsableSpace();
+        long free = WebRar.space.applyAsLong(folder) + (web != null ? size(work) : 0);
         if (need > free) {
             throw new PickerException(String.format(Locale.US, "Not enough space: these files need "
                     + "%.1f GB and %.1f GB is free.", need / 1e9, free / 1e9));
@@ -446,7 +548,7 @@ class Picker {
         if (in != null) {
             if (!work.equals(in.work)) {
                 cleanUp(in);
-                rar = in = in.movedTo(work);
+                in.work = work;
             }
             in.keep = true;
             for (ZipIndex.Entry e : todo) {
@@ -455,7 +557,7 @@ class Picker {
             }
             job = j;
             Rar.Host host = web != null ? web : torrent;
-            Rar.Opened from = in;
+            Rar.Opened from = j.in = in;
             new Thread(() -> run(j, () -> {
                 if (!todo.isEmpty()) host.download(j, from, todo);
                 if (j.stop) return;

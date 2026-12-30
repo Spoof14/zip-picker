@@ -16,6 +16,8 @@ import org.junit.runner.RunWith;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -108,6 +110,28 @@ public class AppTest {
         assertArrayEquals(new String[0], root.list((dir, name) -> name.endsWith(".part")));
         app.close();
         assertTrue(new File(saved, "2.bin").delete()); // The next run starts over.
+    }
+
+    @Test
+    public void savesEverythingInARarOnTheWeb() throws Exception {
+        Map<String, byte[]> files = new HashMap<>();
+        for (String name : TestSeeder.RARS) files.put("/" + name, TestSeeder.read(name));
+        File root = MainActivity.PICKER.root;
+        try (TestServer server = new TestServer(files)) {
+            app = ActivityScenario.launch(new Intent(ApplicationProvider.getApplicationContext(),
+                    MainActivity.class).setAction(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, server.url("/split.part1.rar")));
+            waitFor("web=='split.part1.rar' && !$('choice').hidden");
+            js("$('call').click()");
+            waitFor("$('sum').textContent.startsWith('Finished. 6 of 6')");
+        }
+        for (String name : TestSeeder.IN_RAR) {
+            File f = new File(root, name);
+            assertArrayEquals(name, TestSeeder.inRar(name), Files.readAllBytes(f.toPath()));
+            assertTrue(f.delete()); // The next run starts over.
+        }
+        assertArrayEquals(new String[0], root.list((dir, name) -> name.endsWith(".part")));
+        app.close();
     }
 
     @Test
