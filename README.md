@@ -2,7 +2,7 @@
 
 An app for Android and Windows that downloads only the files you want from a ZIP on the web or a torrent, without downloading all of it.
 
-**[Download the latest APK](https://github.com/Spoof14/zip-picker/releases/latest/download/zip-picker.apk)** (Android 10 or newer)
+**[Download the latest APK](https://github.com/Spoof14/zip-picker/releases/latest/download/zip-picker.apk)** (made for Android 14 or newer; it also installs on Android 10 to 13, but isn't tested there)
 
 **[Download for Windows](https://github.com/Spoof14/zip-picker/releases/latest/download/zip-picker-windows.zip)** (64-bit). Unzip it and run `ZipPicker.exe`: Zip Picker opens in your browser. Keep its black window open while you use it, and close that window to quit. The first time, Windows may warn about an unknown publisher.
 
