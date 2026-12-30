@@ -102,7 +102,8 @@ class TestServer implements AutoCloseable {
             if (line.toLowerCase().startsWith("range: bytes=")) range = line.substring(13);
         }
         OutputStream out = s.getOutputStream();
-        byte[] zip = files == null ? only : files.get(path);
+        // Like many download sites, sends the same file whatever name follows this.
+        byte[] zip = files == null ? only : files.get(path.startsWith("/any/") ? "/any/" : path);
         String end = "Connection: close\r\n\r\n";
         if (gone || path.equals("/gone")) {
             write(out, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n" + end);
@@ -119,7 +120,7 @@ class TestServer implements AutoCloseable {
             out.write(zip);
         } else {
             String[] r = range.split("-");
-            int from = Integer.parseInt(r[0]), to = Integer.parseInt(r[1]), n = to - from + 1;
+            int from = Integer.parseInt(r[0]), to = Math.min(Integer.parseInt(r[1]), zip.length - 1), n = to - from + 1;
             write(out, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes " + from + "-" + to + "/"
                     + zip.length + (path.startsWith("/id") ? "\r\nContent-Disposition: attachment; "
                     + "filename=\"" + path.substring(3) + " file.rar\"" : "") + "\r\nContent-Length: " + n + "\r\n" + end);

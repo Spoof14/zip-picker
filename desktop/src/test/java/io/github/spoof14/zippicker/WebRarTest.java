@@ -128,6 +128,25 @@ public class WebRarTest {
     }
 
     @Test
+    public void isNotFooledByServersThatIgnoreTheName() throws Exception {
+        files.put("/any/", files.get("/one.rar"));
+        assertEquals(List.of(), open(server.url("/any/films.rar")).errors);
+        assertEquals(files.get("/any/").length, p.zipSize());
+        assertEquals(6, p.entries().size());
+        open(server.url("/any/films.part1.rar"));
+        assertEquals(files.get("/any/").length, p.zipSize());
+
+        // The same with one part of a split RAR. The others can't be found this way.
+        files.put("/any/", files.get("/split.part1.rar"));
+        open(server.url("/any/films.part1.rar"));
+        assertEquals(files.get("/any/").length, p.zipSize());
+        files.put("/any/", files.get("/split.part2.rar"));
+        PickerException e = assertThrows(PickerException.class,
+                () -> p.open(server.url("/any/films.part2.rar"), null));
+        assertTrue(e.getMessage(), e.getMessage().contains("part 1"));
+    }
+
+    @Test
     public void saysWhenAPartIsMissing() throws Exception {
         files.remove("/split.part1.rar");
         PickerException e = assertThrows(PickerException.class,

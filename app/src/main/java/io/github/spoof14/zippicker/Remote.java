@@ -21,7 +21,8 @@ class Remote {
     final String url;
     /** The file's name, as far as the server or the link tells. */
     String name = "";
-    /** The first few bytes. */
+    /** Enough of the file to tell what it is. */
+    private static final int START = 256;
     final byte[] start;
     private volatile long size = -1;
 
@@ -30,9 +31,9 @@ class Remote {
             throw new PickerException("The link must start with http:// or https://");
         }
         this.url = url;
-        HttpURLConnection c = open(0, 7);
+        HttpURLConnection c = open(0, START - 1);
         try (InputStream in = c.getInputStream()) {
-            start = new byte[(int) Math.min(8, size)];
+            start = new byte[(int) Math.min(START, size)];
             for (int at = 0, n; at < start.length; at += n) {
                 n = in.read(start, at, start.length - at);
                 if (n < 0) throw new IOException("the connection was cut off");

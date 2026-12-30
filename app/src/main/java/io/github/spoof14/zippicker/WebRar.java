@@ -3,6 +3,7 @@ package io.github.spoof14.zippicker;
 import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
@@ -10,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -88,14 +90,49 @@ class WebRar implements Rar.Host {
         }
     }
 
-    /** Tries the links that the other parts would have. */
+    /**
+     * Which part of a split RAR this is, counting from 0. Returns -1 if it isn't split, and -2 if it
+     * is but doesn't say which part.
+     */
+    static int part(byte[] start) {
+        try {
+            ByteBuffer b = ByteBuffer.wrap(start);
+            if (start[6] == 0) { // Up to RAR 4: a checksum, a type and flags.
+                return start[9] == 0x73 && (start[10] & 1) != 0 ? -2 : -1;
+            }
+            b.position(12); // After the signature and a checksum.
+            number(b); // The size.
+            if (number(b) != 1) return -1; // Encrypted, or damaged.
+            if ((number(b) & 1) != 0) number(b); // The size of extra data.
+            long flags = number(b);
+            return (flags & 1) == 0 ? -1 : (flags & 2) == 0 ? 0 : (int) number(b);
+        } catch (BufferUnderflowException | IndexOutOfBoundsException | IllegalArgumentException e) {
+            return -1;
+        }
+    }
+
+    /** Reads a number in 7 bits per byte. */
+    private static long number(ByteBuffer b) {
+        long n = 0;
+        for (int shift = 0, next = 0x80; (next & 0x80) != 0; shift += 7) {
+            next = b.get();
+            n |= (long) (next & 0x7f) << shift;
+        }
+        return n;
+    }
+
+    /** Tries the links that the other parts would have, if there are any. */
     private void findParts(Remote given) throws IOException {
+        if (part(given.start) == -1) {
+            parts.add(given);
+            return;
+        }
         Matcher m = PART.matcher(given.url), old = OLD.matcher(given.url);
         if (m.matches() && m.group(2).length() < 7) {
             int number = Integer.parseInt(m.group(2)), digits = m.group(2).length();
             for (int i = 1; ; i++) {
                 String link = m.group(1) + String.format("%0" + digits + "d", i) + m.group(3);
-                Remote r = i == number ? given : find(link);
+                Remote r = i == number ? given : find(link, given, i - 1);
                 if (r == null && i < number) {
                     throw new PickerException("Couldn't find part " + i + " of this RAR. Enter the links "
                             + "to all parts, with a space between them.");
@@ -108,18 +145,23 @@ class WebRar implements Rar.Host {
         if (!old.matches()) return;
         String rest = old.group(2) == null ? "" : old.group(2);
         for (int i = 0; i < 900; i++) {
-            Remote r = find(old.group(1) + (char) ('r' + i / 100) + String.format("%02d", i % 100) + rest);
+            Remote r = find(old.group(1) + (char) ('r' + i / 100) + String.format("%02d", i % 100) + rest, given, i + 1);
             if (r == null) return;
             parts.add(r);
         }
     }
 
-    /** Returns null if there is no RAR at this link. */
-    private static Remote find(String link) throws IOException {
+    /**
+     * Returns null if a part of the same RAR isn't at this link. Many sites ignore the name in a link,
+     * and send the file that was given once more.
+     */
+    private static Remote find(String link, Remote given, int number) throws IOException {
         for (int tries = 0; ; tries++) {
             try {
                 Remote r = new Remote(link);
-                return isRar(r) ? r : null;
+                if (!isRar(r) || r.size() == given.size() && Arrays.equals(r.start, given.start)) return null;
+                int part = part(r.start);
+                return part == -2 || part == number ? r : null;
             } catch (PickerException e) {
                 return null;
             } catch (IOException e) {
