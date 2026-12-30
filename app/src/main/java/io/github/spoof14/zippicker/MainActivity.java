@@ -5,12 +5,14 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -49,6 +51,9 @@ public class MainActivity extends Activity {
                 getSystemService(ConnectivityManager.class)::isActiveNetworkMetered, version(),
                 new UpdateInstaller.Starter(this), new File(getFilesDir(), "state.json"));
         web = new WebView(this);
+        // Old versions, such as the one Android 10 came with, can crash while they draw text with the
+        // graphics chip ("Unknown mask format"). This page is simple enough to draw without it.
+        if (webViewVersion() < 80) web.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true); // Has the settings from before 1.0.17.
         web.addJavascriptInterface(new Bridge(), "Native");
@@ -95,6 +100,12 @@ public class MainActivity extends Activity {
         if (request != CHOOSE_FILE || chosenFile == null) return;
         chosenFile.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
         chosenFile = null;
+    }
+
+    private static int webViewVersion() {
+        PackageInfo p = WebView.getCurrentWebViewPackage();
+        Matcher m = Pattern.compile("^\\d+").matcher(p == null ? "" : p.versionName);
+        return m.find() ? Integer.parseInt(m.group()) : 0;
     }
 
     private String version() {
