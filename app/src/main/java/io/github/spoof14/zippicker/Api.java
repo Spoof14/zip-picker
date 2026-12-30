@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Scanner;
 import java.util.function.BooleanSupplier;
@@ -68,7 +69,9 @@ class Api {
     private Object answer(String action, JSONObject body) throws Exception {
         switch (action) {
             case "open":
-                picker.open(body.getString("url"));
+                String torrent = body.optString("torrent");
+                picker.open(body.getString("url"),
+                        torrent.isEmpty() ? null : Base64.getDecoder().decode(torrent));
                 return describe();
             case "state":
                 return picker.entries() == null ? null : describe();
@@ -223,8 +226,10 @@ class Api {
             files.put(new JSONObject().put("name", e.name).put("size", e.size)
                     .put("packed", e.packed).put("ok", e.supported()));
         }
+        byte[] torrent = picker.torrentData();
         return new JSONObject().put("url", picker.url()).put("size", picker.zipSize())
-                .put("files", files);
+                .put("files", files).put("torrent", torrent == null ? null
+                        : Base64.getEncoder().encodeToString(torrent));
     }
 
     private JSONObject status() throws JSONException {
@@ -234,7 +239,7 @@ class Api {
                 .put("active", new JSONArray(j.active)).put("bytes", j.bytes.get())
                 .put("received", j.received.get()).put("total", j.total)
                 .put("files", j.files).put("done", j.done.get()).put("skipped", j.skipped)
-                .put("checking", j.checking).put("damaged", new JSONArray(j.damaged))
+                .put("phase", j.phase).put("checking", j.checking).put("damaged", new JSONArray(j.damaged))
                 .put("missing", new JSONArray(j.missing))
                 .put("errors", new JSONArray(j.errors)).put("elapsed", j.seconds());
     }

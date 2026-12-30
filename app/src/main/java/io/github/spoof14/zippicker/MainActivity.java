@@ -7,10 +7,13 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -32,6 +35,9 @@ public class MainActivity extends Activity {
 
     private final ExecutorService worker = Executors.newCachedThreadPool();
     private final AtomicReference<String> shared = new AtomicReference<>();
+    private static final int CHOOSE_FILE = 1;
+    /** Waits for the file that the user is choosing. */
+    private ValueCallback<Uri[]> chosenFile;
     Api api;
     WebView web;
 
@@ -57,6 +63,21 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                             FileChooserParams params) {
+                if (chosenFile != null) chosenFile.onReceiveValue(null);
+                chosenFile = callback;
+                try {
+                    startActivityForResult(params.createIntent(), CHOOSE_FILE);
+                    return true;
+                } catch (ActivityNotFoundException e) {
+                    chosenFile = null;
+                    return false;
+                }
+            }
+        });
         setContentView(web);
         takeSharedLink(getIntent());
         web.loadUrl("file:///android_asset/index.html");
@@ -68,6 +89,14 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != CHOOSE_FILE || chosenFile == null) return;
+        chosenFile.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+        chosenFile = null;
+    }
+
     private String version() {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
@@ -76,12 +105,14 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Remembers a link shared from another app until the page asks for it. */
+    /** Remembers a link opened with this app or shared from another app until the page asks for it. */
     private void takeSharedLink(Intent intent) {
         boolean old = (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
-        String text = intent.getStringExtra(Intent.EXTRA_TEXT);
-        if (old || !Intent.ACTION_SEND.equals(intent.getAction()) || text == null) return;
-        Matcher m = Pattern.compile("https?://\\S+", Pattern.CASE_INSENSITIVE).matcher(text);
+        String text = Intent.ACTION_SEND.equals(intent.getAction())
+                ? intent.getStringExtra(Intent.EXTRA_TEXT)
+                : Intent.ACTION_VIEW.equals(intent.getAction()) ? intent.getDataString() : null;
+        if (old || text == null) return;
+        Matcher m = Pattern.compile("(https?://|magnet:\\?)\\S+", Pattern.CASE_INSENSITIVE).matcher(text);
         if (m.find()) shared.set(m.group());
     }
 

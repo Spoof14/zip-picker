@@ -49,7 +49,7 @@ public class PickerTest {
     public void downloadsChosenFilesOverABadConnection() throws Exception {
         Picker p = new Picker(new File(tmp.getRoot(), "out"));
         try (TestServer s = new TestServer(TestServer.sampleZip())) {
-            p.open(s.url("/moved"));
+            p.open(s.url("/moved"), null);
             assertEquals("blåbær.txt", p.entries().get(4).name);
             p.start(List.of(0, 1, 2, 3), connections(4), false);
             Picker.Job j = finish(p);
@@ -96,7 +96,7 @@ public class PickerTest {
         try (TestServer s = new TestServer(zip)) {
             s.cut = 3_000_000;
             s.delay = 5;
-            p.open(s.url("/x.zip"));
+            p.open(s.url("/x.zip"), null);
             for (int id = 0; id < 2; id++) {
                 s.sent.set(0);
                 p.start(List.of(id), connections(2), false);
@@ -133,7 +133,7 @@ public class PickerTest {
         for (int lanes : new int[]{1, 8, 32}) {
             Picker p = new Picker(new File(tmp.getRoot(), "lanes" + lanes));
             try (TestServer s = new TestServer(out.toByteArray())) {
-                p.open(s.url("/x.zip"));
+                p.open(s.url("/x.zip"), null);
                 p.start(ids, connections(lanes), false);
                 assertEquals(List.of(), finish(p).errors);
                 assertEquals(300, p.job().done.get());
@@ -149,7 +149,7 @@ public class PickerTest {
     public void expiredLinkStopsWithOneError() throws Exception {
         Picker p = new Picker(tmp.getRoot());
         try (TestServer s = new TestServer(TestServer.sampleZip())) {
-            p.open(s.url("/x.zip"));
+            p.open(s.url("/x.zip"), null);
             s.gone = true;
             p.start(List.of(0, 1, 2, 4), connections(4), false);
             Picker.Job j = finish(p);
@@ -162,7 +162,7 @@ public class PickerTest {
     public void savesToOneChosenFolder() throws Exception {
         Picker p = new Picker(new File(tmp.getRoot(), "unused"));
         try (TestServer s = new TestServer(TestServer.sampleZip())) {
-            p.open(s.url("/x.zip"));
+            p.open(s.url("/x.zip"), null);
             Picker.Options o = new Picker.Options();
             o.folder = new File(tmp.getRoot(), "chosen");
             o.flat = true;
@@ -181,7 +181,7 @@ public class PickerTest {
         try (TestServer s = new TestServer(bigZip(data))) {
             s.cut = Integer.MAX_VALUE;
             s.delay = 20;
-            p.open(s.url("/x.zip"));
+            p.open(s.url("/x.zip"), null);
             p.start(List.of(0), connections(1), false);
             Thread.sleep(500);
             assertEquals(1, s.open.get());
@@ -207,7 +207,7 @@ public class PickerTest {
     public void keepsToTheSpeedLimit() throws Exception {
         Picker p = new Picker(tmp.getRoot());
         try (TestServer s = new TestServer(TestServer.sampleZip())) {
-            p.open(s.url("/x.zip"));
+            p.open(s.url("/x.zip"), null);
             Picker.Options o = connections(4);
             o.speedLimit = 350_000;
             p.start(List.of(0), o, false); // 700 KB
@@ -221,7 +221,7 @@ public class PickerTest {
         Picker p = new Picker(tmp.getRoot());
         try (TestServer s = new TestServer(TestServer.sampleZip())) {
             s.delay = 30;
-            p.open(s.url("/x.zip"));
+            p.open(s.url("/x.zip"), null);
             p.start(List.of(0), connections(1), true);
             Thread.sleep(600);
             assertEquals("starts paused", 0, p.job().received.get());
@@ -245,7 +245,7 @@ public class PickerTest {
         zip[1000] ^= 1;
         Picker p = new Picker(tmp.getRoot());
         try (TestServer s = new TestServer(zip)) {
-            p.open(s.url("/x.zip"));
+            p.open(s.url("/x.zip"), null);
             p.start(List.of(0), connections(4), false);
             assertEquals(1, finish(p).errors.size());
         }
@@ -259,7 +259,7 @@ public class PickerTest {
         byte[] damaged = TestServer.RAW.clone();
         damaged[9] ^= 1;
         try (TestServer s = new TestServer(TestServer.sampleZip())) {
-            p.open(s.url("/x.zip"));
+            p.open(s.url("/x.zip"), null);
             assertThrows(PickerException.class, () -> p.check(List.of(), connections(4)));
             p.start(List.of(0, 1, 3), connections(4), false);
             finish(p);
@@ -287,7 +287,7 @@ public class PickerTest {
             assertArrayEquals("kept until replaced", damaged, bytes(p.root, "photos/raw.bin"));
             s.gone = false;
             Picker restarted = new Picker(p.root);
-            restarted.open(s.url("/x.zip"));
+            restarted.open(s.url("/x.zip"), null);
             restarted.start(List.of(0, 1, 3, 4), connections(4), false);
             assertEquals(List.of(), finish(restarted).errors);
             assertEquals(1, restarted.job().skipped);
@@ -306,7 +306,7 @@ public class PickerTest {
                     {"ftp://x/y", "must start with"}};
             for (String[] c : cases) {
                 Exception e = assertThrows(PickerException.class,
-                        () -> new Picker(tmp.getRoot()).open(c[0]));
+                        () -> new Picker(tmp.getRoot()).open(c[0], null));
                 assertTrue(e.getMessage(), e.getMessage().contains(c[1]));
             }
         }
@@ -338,7 +338,7 @@ public class PickerTest {
 
         Picker p = new Picker(tmp.getRoot());
         try (TestServer s = new TestServer(zip)) {
-            p.open(s.url("/x.zip"));
+            p.open(s.url("/x.zip"), null);
             p.start(List.of(0), connections(4), false);
             assertEquals(List.of(), finish(p).errors);
         }

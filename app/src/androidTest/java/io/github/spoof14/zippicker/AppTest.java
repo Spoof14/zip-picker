@@ -3,7 +3,9 @@ package io.github.spoof14.zippicker;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertTrue;
 
+import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
@@ -64,6 +66,26 @@ public class AppTest {
         assertArrayEquals(TestServer.RAW, Files.readAllBytes(new File(photos, "raw.bin").toPath()));
         assertArrayEquals(TestServer.TEXT, Files.readAllBytes(new File(photos, "notes.txt").toPath()));
         app.close();
+    }
+
+    @Test
+    public void downloadsPartOfATorrent() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        File saved = new File(MainActivity.PICKER.root, "album");
+        try (TestSeeder seeder = new TestSeeder(new File(context.getCacheDir(), "shared"), "v1")) {
+            app = ActivityScenario.launch(new Intent(context, MainActivity.class)
+                    .setAction(Intent.ACTION_VIEW).setData(Uri.parse(seeder.magnet)));
+            waitFor("zipUrl.startsWith('magnet:') && files.length==5");
+            js("document.querySelector('[aria-label=\"Select big.bin\"]').click();$('dl').click()");
+            waitFor("$('sum').textContent.startsWith('Finished. 1 of 1')");
+        }
+        js("$('chk').click()");
+        waitFor("$('sum').textContent.startsWith('The file is fine')");
+        assertArrayEquals(TestSeeder.data("big.bin"),
+                Files.readAllBytes(new File(saved, "big.bin").toPath()));
+        assertArrayEquals(new String[]{"big.bin"}, saved.list());
+        app.close();
+        assertTrue(new File(saved, "big.bin").delete()); // The next run starts over.
     }
 
     @Test

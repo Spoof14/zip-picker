@@ -13,6 +13,7 @@ import java.net.BindException;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -42,6 +43,7 @@ class Desktop {
     private final List<String> hosts;
 
     Desktop(File root, int port, Api.Installer installer) throws IOException {
+        findTorrentLibrary();
         api = new Api(new Picker(root), true, null,
                 System.getProperty("jpackage.app-version", ""), installer, null);
         server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 0);
@@ -49,6 +51,21 @@ class Desktop {
         server.setExecutor(Executors.newCachedThreadPool());
         server.createContext("/", this::handle);
         server.start();
+    }
+
+    /** Tells libtorrent4j where its native part is: next to this app's jar. */
+    static void findTorrentLibrary() {
+        try {
+            String dir = System.getProperty("zippicker.natives");
+            File[] files = (dir != null ? new File(dir) : new File(Desktop.class.getProtectionDomain()
+                    .getCodeSource().getLocation().toURI()).getParentFile())
+                    .listFiles((d, name) -> name.matches(".*torrent4j\\.(dll|so)"));
+            if (files != null && files.length > 0) {
+                System.setProperty("libtorrent4j.jni.path", files[0].getAbsolutePath());
+            }
+        } catch (URISyntaxException e) {
+            // Only torrents won't work.
+        }
     }
 
     int port() {

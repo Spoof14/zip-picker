@@ -62,7 +62,7 @@ jobs:
           jpackage --type app-image --name ZipPicker --app-version "1.0.$GITHUB_RUN_NUMBER" \
             --input desktop/build/install/zip-picker/lib --main-jar zip-picker.jar \
             --main-class io.github.spoof14.zippicker.Desktop --icon desktop/icon.ico --win-console \
-            --add-modules java.base,jdk.httpserver,jdk.crypto.ec,jdk.charsets \
+            --add-modules java.base,jdk.httpserver,java.logging,jdk.crypto.ec,jdk.charsets \
             --jlink-options "--strip-debug --no-header-files --no-man-pages --compress zip-9"
       - name: Try the packaged app on a real download
         run: bash .github/windows-test.sh
@@ -100,7 +100,7 @@ jobs:
   release:
     # Doesn't wait for the emulator job for now: its test setup was just changed and has yet to prove itself.
     needs: [build, windows]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.outputs.signed == 'true'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[no release]') && needs.build.outputs.signed == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write

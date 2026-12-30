@@ -13,14 +13,35 @@ sourceSets {
         }
         resources.srcDir "$shared/main/assets"
     }
+    test.resources.srcDir "$shared/sharedTest/resources"
     test.java.srcDirs += ["$shared/test/java", "$shared/sharedTest/java"]
 }
 
 repositories { mavenCentral() }
 
+def torrent = '2.1.0-39' // Also in ../app/build.gradle.
+def windows = System.getProperty('os.name').toLowerCase().contains('windows')
+configurations { natives }
+
 dependencies {
+    implementation "org.libtorrent4j:libtorrent4j:$torrent"
+    natives "org.libtorrent4j:libtorrent4j-${windows ? 'windows' : 'linux'}:$torrent"
     implementation 'org.json:json:20240303' // Built into Android.
     testImplementation 'junit:junit:4.13.2'
+}
+
+// The torrent library's native part goes next to the jars, where Desktop looks for it.
+def nativeLibrary = tasks.register('nativeLibrary', Copy) {
+    from { configurations.natives.collect { zipTree(it) } }
+    include '**/x86_64/*'
+    eachFile { path = name }
+    includeEmptyDirs = false
+    into layout.buildDirectory.dir('natives')
+}
+distributions.main.contents.into('lib') { from nativeLibrary }
+tasks.withType(Test).configureEach {
+    dependsOn nativeLibrary
+    systemProperty 'zippicker.natives', layout.buildDirectory.dir('natives').get().asFile.path
 }
 
 application.mainClass = 'io.github.spoof14.zippicker.Desktop'

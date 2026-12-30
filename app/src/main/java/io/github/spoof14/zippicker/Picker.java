@@ -35,7 +35,10 @@ import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
 import java.util.zip.ZipException;
 
-/** The opened ZIP and the current download. Has no Android code, so it runs in plain unit tests. */
+/**
+ * The opened ZIP or torrent and the current download. Has no Android code, so it runs in plain unit
+ * tests.
+ */
 class Picker {
     /** What the user chose in the settings. */
     static class Options {
@@ -63,9 +66,11 @@ class Picker {
         volatile long speedLimit;
         private long nextRead = System.nanoTime();
         int files, skipped;
-        long total;
+        volatile long total;
         /** Paused is set from outside, while wifiOnly is on and there is no Wi-Fi. */
         volatile boolean running = true, stop, paused;
+        /** What a torrent is doing when it isn't receiving data, or null. */
+        volatile String phase;
         final Set<String> active = ConcurrentHashMap.newKeySet();
         final AtomicInteger done = new AtomicInteger();
         /** Progress towards total, and the part of it that came over the network this time. */
@@ -172,7 +177,9 @@ class Picker {
     }
 
     final File root;
+    /** Where the files come from. One of these is null. */
     private Remote remote;
+    private Torrent torrent;
     private List<ZipIndex.Entry> entries;
     private volatile Job job;
     /** Files that a check found damaged. They are downloaded again even if their size is right. */
@@ -191,11 +198,16 @@ class Picker {
     }
 
     synchronized String url() {
-        return remote.url;
+        return torrent != null ? torrent.url : remote.url;
     }
 
     synchronized long zipSize() {
-        return remote.size();
+        return torrent != null ? torrent.size() : remote.size();
+    }
+
+    /** The contents of the .torrent file, or null for a ZIP. */
+    synchronized byte[] torrentData() {
+        return torrent == null ? null : torrent.data;
     }
 
     private void requireIdle() throws PickerException {
@@ -204,13 +216,41 @@ class Picker {
                 + "Stop it first.");
     }
 
-    void open(String url) throws IOException {
+    /** @param torrentData a .torrent file, or null to find out what the link leads to */
+    void open(String typed, byte[] torrentData) throws IOException {
         requireIdle();
-        Remote r = new Remote(url.trim());
-        List<ZipIndex.Entry> list = ZipIndex.read(r);
+        String url = typed.trim();
+        if (torrentData != null) {
+            use(null, new Torrent(url, torrentData));
+        } else if (Torrent.isMagnet(url)) {
+            use(null, Torrent.fromMagnet(url));
+        } else {
+            Remote r = null;
+            List<ZipIndex.Entry> list = null;
+            Torrent t = null;
+            try {
+                r = new Remote(url);
+                list = ZipIndex.read(r);
+            } catch (LinkException e) {
+                throw e;
+            } catch (PickerException e) {
+                if (url.matches("(?i)https?://.+")) t = Torrent.fromLink(url);
+                if (t == null) throw e;
+            }
+            if (t != null) use(null, t);
+            else use(r, null, list);
+        }
+    }
+
+    private void use(Remote r, Torrent t) throws PickerException {
+        use(r, t, t.entries);
+    }
+
+    private void use(Remote r, Torrent t, List<ZipIndex.Entry> list) throws PickerException {
         synchronized (this) {
             requireIdle();
             remote = r;
+            torrent = t;
             entries = list;
             job = null;
             damaged.clear();
@@ -230,13 +270,14 @@ class Picker {
         for (int id : ids) {
             ZipIndex.Entry e = entries.get(id);
             j.files++;
-            if (have(j, e)) {
+            if (torrent == null && have(j, e)) {
                 j.skipped++;
             } else if (!paths.add(j.target(e).getPath().toLowerCase(Locale.ROOT))) {
                 j.errors.add(shortName(e) + ": Another chosen file has the same name.");
             } else {
                 todo.add(e);
-                need += e.size - j.partFile(e).length();
+                // A torrent's unfinished files can have gaps, so their length says little.
+                need += e.size - (j.target(e).isFile() && torrent != null ? e.size : j.partFile(e).length());
                 if (e.method != 0) temporary.add(e.packed);
                 j.total += e.packed;
             }
@@ -254,6 +295,12 @@ class Picker {
         if (need > free) {
             throw new PickerException(String.format(Locale.US, "Not enough space: these files need "
                     + "%.1f GB and %.1f GB is free.", need / 1e9, free / 1e9));
+        }
+        if (torrent != null) {
+            job = j;
+            Torrent t = torrent;
+            new Thread(() -> run(j, () -> t.download(j, todo)), "download").start();
+            return;
         }
         for (ZipIndex.Entry e : todo) {
             // Marks the damaged file as unfinished, so that this also holds after a restart.
@@ -299,6 +346,18 @@ class Picker {
             throw new PickerException("None of this ZIP's files are in " + j.root + " yet.");
         }
         job = j;
+        if (torrent != null) {
+            Torrent t = torrent;
+            new Thread(() -> run(j, () -> t.check(j, todo, (e, problem) -> {
+                if (problem == null) {
+                    j.done.incrementAndGet();
+                } else {
+                    j.damaged.add(positions.get(e));
+                    j.errors.add(shortName(e) + ": " + problem);
+                }
+            })), "check").start();
+            return;
+        }
         new Thread(() -> run(j, todo, e -> {
             String problem = problem(j, e);
             if (j.stop) return false;
@@ -319,7 +378,7 @@ class Picker {
         long length = f.length();
         if (length != e.size) {
             count(j, length);
-            return String.format(Locale.US, "Wrong size, %,d bytes instead of %,d.", length, e.size);
+            return wrongSize(length, e.size);
         }
         CRC32 crc = new CRC32();
         try (InputStream in = new FileInputStream(f)) {
@@ -333,6 +392,10 @@ class Picker {
             throw new PickerException("Can't read it, so it wasn't checked.");
         }
         return crc.getValue() == e.crc ? null : "Damaged, its checksum doesn't match.";
+    }
+
+    static String wrongSize(long is, long shouldBe) {
+        return String.format(Locale.US, "Wrong size, %,d bytes instead of %,d.", is, shouldBe);
     }
 
     private static void count(Job j, long n) {
@@ -363,6 +426,22 @@ class Picker {
     /** Handles one file. Returns whether it is now known to be good. */
     private interface Work {
         boolean on(ZipIndex.Entry e) throws IOException;
+    }
+
+    private interface Task {
+        void run() throws IOException;
+    }
+
+    /** Does something with a torrent, which handles all files together. */
+    private static void run(Job j, Task task) {
+        try {
+            task.run();
+        } catch (IOException | RuntimeException e) {
+            j.errors.add(e instanceof PickerException ? e.getMessage() : "Something went wrong: " + e);
+        } finally {
+            j.phase = null;
+            j.running = false;
+        }
     }
 
     private void run(Job j, List<ZipIndex.Entry> todo, Work work) {

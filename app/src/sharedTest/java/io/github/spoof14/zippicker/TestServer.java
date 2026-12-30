@@ -99,6 +99,9 @@ class TestServer implements AutoCloseable {
             write(out, "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 0\r\n" + end);
         } else if (path.equals("/moved")) {
             write(out, "HTTP/1.1 302 Found\r\nLocation: /x.zip\r\nContent-Length: 0\r\n" + end);
+        } else if (range.isEmpty()) {
+            write(out, "HTTP/1.1 200 OK\r\nContent-Length: " + zip.length + "\r\n" + end);
+            out.write(zip);
         } else {
             String[] r = range.split("-");
             int from = Integer.parseInt(r[0]), to = Integer.parseInt(r[1]), n = to - from + 1;

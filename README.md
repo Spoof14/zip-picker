@@ -1,12 +1,12 @@
 # Zip Picker
 
-An app for Android and Windows that downloads only the files you want from a ZIP on the web, without downloading the whole ZIP.
+An app for Android and Windows that downloads only the files you want from a ZIP on the web or a torrent, without downloading all of it.
 
 **[Download the latest APK](https://github.com/Spoof14/zip-picker/releases/latest/download/zip-picker.apk)** (Android 10 or newer)
 
 **[Download for Windows](https://github.com/Spoof14/zip-picker/releases/latest/download/zip-picker-windows.zip)** (64-bit). Unzip it and run `ZipPicker.exe`: Zip Picker opens in your browser. Keep its black window open while you use it, and close that window to quit. The first time, Windows may warn about an unknown publisher.
 
-1. Paste a direct link to a ZIP file and tap **Open**.
+1. Paste a direct link to a ZIP file, a magnet link, or a link to a `.torrent` file, and tap **Open**. You can also open a `.torrent` file.
 2. Tick files or folders, then tap **Download**.
 3. Find them in `Download/ZipPicker`, or `Downloads\ZipPicker` on Windows.
 
@@ -22,6 +22,12 @@ If the app is closed during a download, it offers to continue next time. On Andr
 
 The app asks GitHub for the newest version when it starts, and can install it for you. After an update it carries on with what you had open or were downloading.
 
+## Torrents
+
+While a torrent downloads, the app also uploads parts of the chosen files to others, and they can see your IP address, as with any torrent app. That stops as soon as your files are complete. The app doesn't open ports in your router. On Windows, the firewall may ask about access: downloads also work if you decline, but can be slower.
+
+Files next to each other in a torrent share some data. What belongs to files you didn't choose is kept in a small hidden file that ends in `.parts`, which **Check** needs. You can delete it when you're done.
+
 ## Limits
 
 - The server must support partial downloads (HTTP range requests).
@@ -30,10 +36,14 @@ The app asks GitHub for the newest version when it starts, and can install it fo
 
 ## Development
 
-Every push to `main` is tested. If the app itself changed, it's then published as a release by [GitHub Actions](.github/workflows/build.yml).
+Every push to `main` is tested. If the app itself changed, and the commit message doesn't say `[no release]`, it's then published as a release by [GitHub Actions](.github/workflows/build.yml).
 
 Releases are signed with the key in the `SIGNING_KEY` repository secret (a base64 PKCS12 keystore). Without it, builds are tested but not released.
 
 - `./gradlew testDebugUnitTest` tests the download code.
 - `./gradlew -p desktop run` starts the desktop app, which shares its code and page with the Android app.
 - `./gradlew connectedDebugAndroidTest` tests the app on a device or emulator.
+
+## Licenses
+
+Torrent support uses [libtorrent4j](https://github.com/aldenml/libtorrent4j) and [libtorrent](https://libtorrent.org). Their licenses are in [licenses.txt](app/src/main/assets/licenses.txt), which is part of the app.

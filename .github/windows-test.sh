@@ -20,3 +20,6 @@ done
 cat status.json; echo
 [ "$(jq .done status.json)" = 1 ]
 test -s out/AndroidManifest.xml
+# Uses the torrent library, which has to be in the package.
+api open "{\"url\":\"\",\"torrent\":\"$(base64 -w0 app/src/sharedTest/resources/v1.torrent)\"}" > torrent.json
+[ "$(jq '.files | length' torrent.json)" = 5 ]

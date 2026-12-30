@@ -42,13 +42,23 @@ android {
     sourceSets {
         test.java.srcDirs += 'src/sharedTest/java'
         androidTest.java.srcDirs += 'src/sharedTest/java'
+        androidTest.resources.srcDirs += 'src/sharedTest/resources'
+    }
+    packaging {
+        jniLibs.useLegacyPackaging = true // Compressed, so that the APK is a third of the size.
     }
     lint {
         disable += ['ExpiredTargetSdkVersion', 'OldTargetApi']
     }
 }
 
+def torrent = '2.1.0-39' // Also in ../desktop/build.gradle.
+
 dependencies {
+    implementation "org.libtorrent4j:libtorrent4j:$torrent"
+    implementation "org.libtorrent4j:libtorrent4j-android-arm64:$torrent"
+    implementation "org.libtorrent4j:libtorrent4j-android-arm:$torrent"
+    debugImplementation "org.libtorrent4j:libtorrent4j-android-x86_64:$torrent" // For the emulator.
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test:runner:1.6.2'
